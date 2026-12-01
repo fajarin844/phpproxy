@@ -31,21 +31,33 @@ SOCKS_PORT=${PHPPROXY_SOCKS_PORT:-1080}
 BIND=${PHPPROXY_LISTEN:-0.0.0.0}
 MODE=${MODE:-proxy}
 
-echo "[PHPProxy] PHP      : $($PHP -r 'echo PHP_VERSION;' 2>/dev/null)"
+PHP_VERSION_STR=$($PHP -r 'echo PHP_VERSION;' 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -1)
+[ -z "$PHP_VERSION_STR" ] && PHP_VERSION_STR=$($PHP -v 2>/dev/null | grep -oE '^PHP [0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -1)
+[ -z "$PHP_VERSION_STR" ] && PHP_VERSION_STR="(tidak terdeteksi)"
+echo "[PHPProxy] PHP      : $PHP_VERSION_STR"
 echo "[PHPProxy] Mode     : $MODE"
 echo "[PHPProxy] Direktori: $DIR"
 
 case "$MODE" in
     web)
-        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/public/"
+        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/"
         exec "$PHP" -S "$BIND:$PORT" -t "$DIR/public"
         ;;
     panel)
         # Dashboard web + proxy berjalan di latar belakang.
+        # FALLBACK=0: kalau pcntl/posix tidak ada, jangan blokir foreground —
+        # dashboard tetap tampil dan proxy bisa dinyalakan lewat POST /run.
         echo "[PHPProxy] Menjalankan proxy di latar belakang..."
-        "$PHP" "$DIR/bin/proxy.php" start --no-banner --listen "$BIND" \
-            --port "$PORT" --socks-port "$SOCKS_PORT" || true
-        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/public/"
+        if ! PHPPROXY_FOREGROUND_FALLBACK=0 "$PHP" "$DIR/bin/proxy.php" start --no-banner \
+            --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT"; then
+            echo "[PHPProxy] Proxy belum jalan otomatis (tanpa pcntl). Nyalakan lewat POST /run."
+        fi
+        # /run membaca env ini, jadi teruskan agar dashboard memakai port yang sama.
+        PHPPROXY_PORT="$PORT"
+        PHPPROXY_SOCKS_PORT="$SOCKS_PORT"
+        PHPPROXY_LISTEN="$BIND"
+        export PHPPROXY_PORT PHPPROXY_SOCKS_PORT PHPPROXY_LISTEN
+        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/"
         exec "$PHP" -S "$BIND:$PORT" -t "$DIR/public"
         ;;
     *)
