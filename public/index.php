@@ -44,6 +44,21 @@ require_once $base . '/src/StatusSession.php';
 require_once $base . '/src/ProxyServer.php';
 require_once $base . '/src/Cli.php';
 
+// Dijalankan sebagai CLI (mis. startup command egg "PHP website" memanggil
+// `php public/index.php`)? Jangan dump HTML ke konsol panel — beri petunjuk.
+if (PHP_SAPI === 'cli') {
+    $port = getenv('SERVER_PORT') ?: (getenv('PHPPROXY_WEB_PORT') ?: '8081');
+    fwrite(STDOUT, "PHPProxy " . Config::VERSION . " — entry point web, dijalankan lewat CLI.\n");
+    fwrite(STDOUT, "Panel tidak akan menampilkan halaman apa pun dari cara ini.\n\n");
+    fwrite(STDOUT, "Supaya benar, pakai salah satu:\n");
+    fwrite(STDOUT, "  MODE=web   /bin/sh start.sh   # dashboard saja (port \$SERVER_PORT)\n");
+    fwrite(STDOUT, "  MODE=proxy /bin/sh start.sh   # proxy HTTP + SOCKS5 (tanpa dashboard)\n");
+    fwrite(STDOUT, "  MODE=panel /bin/sh start.sh   # proxy + dashboard (dashboard di \$PHPPROXY_WEB_PORT)\n\n");
+    fwrite(STDOUT, "Atau langsung: php -S 0.0.0.0:" . $port . " -t public\n");
+    exit(0);
+}
+
+
 /**
  * Kumpulkan status dari proses proxy yang sedang berjalan (state.json
  * ditulis PHPProxy saat start, bisa juga dari proses terpisah).
