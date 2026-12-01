@@ -34,7 +34,13 @@ final class Paths
         return $self;
     }
 
-    /** Lokasi default: $PHPPROXY_DATA_DIR, lalu ~/.phpproxy, lalu /tmp/phpproxy-<uid>. */
+    /**
+     * Lokasi default:
+     *   1. $PHPPROXY_DATA_DIR
+     *   2. $HOME/.phpproxy
+     *   3. ./data  (dipakai di Pterodactyl/hosting, $HOME sering tidak ada)
+     *   4. /tmp/phpproxy-<uid>
+     */
     public static function default(): self
     {
         $env = getenv('PHPPROXY_DATA_DIR');
@@ -47,7 +53,18 @@ final class Paths
             return self::fromBase($home . '/.phpproxy');
         }
 
-        return self::fromBase(sys_get_temp_dir() . '/phpproxy-' . self::currentUser());
+        // Pterodactyl/docker: direktori kerja (/home/container) biasanya writable.
+        $cwd = getcwd();
+        if (is_string($cwd) && $cwd !== '' && is_writable($cwd)) {
+            return self::fromBase($cwd . '/data');
+        }
+
+        $tmp = sys_get_temp_dir();
+        if (is_string($tmp) && $tmp !== '' && is_writable($tmp)) {
+            return self::fromBase($tmp . '/phpproxy-' . self::currentUser());
+        }
+
+        return self::fromBase('.phpproxy-data');
     }
 
     private static function currentUser(): string

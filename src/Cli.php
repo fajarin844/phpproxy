@@ -125,7 +125,13 @@ final class Cli
         }
 
         if ($needsDaemon && !$this->canDaemonize()) {
-            $this->err('Mode daemon membutuhkan ekstensi pcntl+posix (Linux/macOS). Jalankan di foreground.');
+            // Umum di container/Pterodactyl: pcntl/posix tidak tersedia.
+            if (getenv('PHPPROXY_FOREGROUND_FALLBACK') === '0') {
+                $this->err('Mode daemon membutuhkan ekstensi pcntl+posix. Jalankan "up" di foreground.');
+
+                return 1;
+            }
+            $this->out('[info] pcntl+posix tidak tersedia — berjalan di foreground (bukan daemon).');
             $needsDaemon = false;
         }
 

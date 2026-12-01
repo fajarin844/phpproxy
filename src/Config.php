@@ -195,6 +195,15 @@ final class Config
 
     public function validate(): void
     {
+        // Pterodactyl menyuntik port server lewat $SERVER_PORT, yang bisa saja
+        // menimpa nilai tidak valid dari file konfigurasi lama.
+        $envPort = (int) (getenv('SERVER_PORT') ?: 0);
+        if ($envPort >= 1 && $envPort <= 65535
+            && ($this->httpPort < 1 || $this->httpPort > 65535)
+        ) {
+            $this->httpPort = $envPort;
+        }
+
         foreach ([
             'httpPort' => $this->httpPort,
             'socksPort' => $this->socksPort,
