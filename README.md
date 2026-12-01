@@ -297,6 +297,8 @@ if [ -f /home/container/start.sh ]; then /bin/sh /home/container/start.sh; else 
 | `PHPPROXY_SOCKS_PORT` | `1080` | Port SOCKS5 (harus ada di Allocation) |
 | `PHPPROXY_LISTEN` | `0.0.0.0` | Alamat bind |
 | `PHPPROXY_LOG_LEVEL` | `info` | Level log |
+| `PHPPROXY_WEB_PORT` | `8081` | Port dashboard pada `MODE=panel` |
+| `PHPPROXY_PANEL_TOKEN` | kosong | Token untuk `POST /run` & `/stop` |
 | `PHPPROXY_USER` / `PHPPROXY_PASS` | kosong | Aktifkan autentikasi |
 
 `SERVER_PORT` disuntik otomatis oleh Pterodactyl dan dipakai sebagai port proxy HTTP.
@@ -317,6 +319,18 @@ Mode `panel` menjalankan proxy di latar belakang lalu menyajikan dashboard lewat
 MODE=panel /bin/sh start.sh
 ```
 
+**Port dipisah** agar tidak bentrok (satu port hanya untuk satu listener):
+
+| Layanan | Port |
+|---|---|
+| Proxy HTTP | `$SERVER_PORT` (alokasi utama, mis. 8080) |
+| SOCKS5 | `$PHPPROXY_SOCKS_PORT` (default 1080) |
+| Dashboard | `$PHPPROXY_WEB_PORT` (default 8081) |
+
+Jadi di panel Anda perlu **tiga** allocation: 8080, 1080, dan 8081.
+Dashboard selalu memakai `PHPPROXY_WEB_PORT`; bila angka itu sama dengan
+`$SERVER_PORT`, `start.sh` otomatis memakai `port + 1`.
+
 Dashboard menyediakan tombol endpoint `POST /run` untuk menyalakan proxy dari web.
 Aktifkan token agar aman:
 
@@ -336,6 +350,9 @@ Tanpa `PHPPROXY_PANEL_TOKEN`, `/run` dan `/stop` **ditolak** (403) kecuali
 - Jangan pakai `MODE=web` lalu mengira itu proxy — halaman web tidak bisa meneruskan koneksi proxy.
 - `start.sh` mencari `php` di `PATH`, lalu `/usr/local/bin/php`, lalu `/usr/bin/php`. Kalau tidak ada, berarti image bukan PHP.
 - Panel akan menampilkan status **berjalan** selama proses foreground (`start.sh`) hidup.
+- Tanpa ekstensi `pcntl`/`posix` (image minimal), `MODE=panel` tetap menyajikan dashboard;
+  nyalakan proxy lewat tombol **Nyalakan proxy** (atau `POST /run`).
+- `MODE=web` memakai `$SERVER_PORT` untuk dashboard karena tidak menjalankan proxy.
 - Batas RAM panel: proxy mentransfer data streaming, tapi mitm/multi-koneksi bisa memakan memori; mulai dari 512 MB.
 - Jangan mengaktifkan `--mitm` di server publik.
 

@@ -44,21 +44,30 @@ case "$MODE" in
         exec "$PHP" -S "$BIND:$PORT" -t "$DIR/public"
         ;;
     panel)
-        # Dashboard web + proxy berjalan di latar belakang.
+        # Proxy HTTP (SERVER_PORT) dan dashboard TIDAK boleh berbagi port:
+        # satu port hanya bisa dipakai satu listener. Dashboard pindah ke
+        # PHPPROXY_WEB_PORT (default 8081, alokasi kedua di panel).
+        WEB_PORT=${PHPPROXY_WEB_PORT:-8081}
+        if [ "$WEB_PORT" = "$PORT" ]; then
+            WEB_PORT=$((PORT + 1))
+        fi
+
+        echo "[PHPProxy] Menjalankan proxy di latar belakang (HTTP $PORT)..."
         # FALLBACK=0: kalau pcntl/posix tidak ada, jangan blokir foreground —
         # dashboard tetap tampil dan proxy bisa dinyalakan lewat POST /run.
-        echo "[PHPProxy] Menjalankan proxy di latar belakang..."
         if ! PHPPROXY_FOREGROUND_FALLBACK=0 "$PHP" "$DIR/bin/proxy.php" start --no-banner \
-            --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT"; then
+            --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT" --status-port 0; then
             echo "[PHPProxy] Proxy belum jalan otomatis (tanpa pcntl). Nyalakan lewat POST /run."
         fi
+
         # /run membaca env ini, jadi teruskan agar dashboard memakai port yang sama.
         PHPPROXY_PORT="$PORT"
         PHPPROXY_SOCKS_PORT="$SOCKS_PORT"
         PHPPROXY_LISTEN="$BIND"
-        export PHPPROXY_PORT PHPPROXY_SOCKS_PORT PHPPROXY_LISTEN
-        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/"
-        exec "$PHP" -S "$BIND:$PORT" -t "$DIR/public"
+        PHPPROXY_STATUS_PORT=0
+        export PHPPROXY_PORT PHPPROXY_SOCKS_PORT PHPPROXY_LISTEN PHPPROXY_STATUS_PORT
+        echo "[PHPProxy] Dashboard web di http://$BIND:$WEB_PORT/"
+        exec "$PHP" -S "$BIND:$WEB_PORT" -t "$DIR/public"
         ;;
     *)
         echo "[PHPProxy] Proxy HTTP : $BIND:$PORT"

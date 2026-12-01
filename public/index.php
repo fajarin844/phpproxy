@@ -144,7 +144,11 @@ switch ($path) {
         $cli = $base . '/bin/proxy.php';
         $logFile = $paths->logs() . '/phpproxy.log';
         $args = ['--no-banner', '--log-file', $logFile, '--data-dir', $config->dataDir];
-        foreach (['port' => 'PHPPROXY_PORT', 'socks-port' => 'PHPPROXY_SOCKS_PORT'] as $flag => $envName) {
+        foreach ([
+            'port' => 'PHPPROXY_PORT',
+            'socks-port' => 'PHPPROXY_SOCKS_PORT',
+            'status-port' => 'PHPPROXY_STATUS_PORT',
+        ] as $flag => $envName) {
             $value = getenv($envName);
             if (is_string($value) && $value !== '') {
                 $args[] = '--' . $flag;
