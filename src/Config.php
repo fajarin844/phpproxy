@@ -1,0 +1,291 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Konfigurasi runtime PHPProxy.
+ */
+final class Config
+{
+    public const VERSION = '1.0.0';
+
+    /** Alamat bind (default semua antarmuka). */
+    public string $listenHost = '0.0.0.0';
+
+    /** Port HTTP proxy (CONNECT + absolute-form). */
+    public int $httpPort = 8080;
+
+    /** Port SOCKS5. */
+    public int $socksPort = 1080;
+
+    /** Port HTTP proxy tambahan untuk klien polos (mis. VPN yang butuh port 80). 0 = mati. */
+    public int $proxyPort = 0;
+
+    /** Port dashboard/status HTTP. 0 = mati. */
+    public int $statusPort = 8081;
+
+    /** Aktifkan HTTPS interception (MITM). Tanpa ini, CONNECT hanya di-tunnel buta. */
+    public bool $mitm = false;
+
+    /** Kredensial "user:pass" (dipakai SOCKS5 user/pass dan HTTP Proxy-Authorization). */
+    public string $username = '';
+    public string $password = '';
+    public bool $requireAuth = false;
+
+    /** Detik menunggu koneksi upstream. */
+    public float $connectTimeout = 10.0;
+
+    /** Detik idle sebelum koneksi diputus. */
+    public int $idleTimeout = 120;
+
+    /** Batas koneksi klien simultan. */
+    public int $maxConnections = 512;
+
+    /** Direktori data (sertifikat, log, pid). */
+    public string $dataDir = '';
+
+    /** Level log: debug|info|warn|error|off. */
+    public string $logLevel = 'info';
+
+    /** File log opsional (append). */
+    public string $logFile = '';
+
+    /** Tampilkan banner saat start. */
+    public bool $banner = true;
+
+    /** Rantai ke upstream proxy lain: http://user:pass@host:port */
+    public string $upstream = '';
+
+    /** Port yang di-intercept saat --mitm aktif ("443", "443,8443", "*" = semua). */
+    public string $mitmPorts = '443';
+
+    /** Verifikasi sertifikat server asli (aktif secara default). */
+    public bool $verifyUpstream = true;
+
+    /** Path CA bundle opsional untuk verifikasi server asli. */
+    public string $caFile = '';
+
+    /** Whitelist host (dipisah koma); kosong = semua diizinkan. */
+    public string $allow = '';
+
+    /** Daftar port yang diblokir (dipisah koma). */
+    public string $denyPort = '';
+
+    /** Jalankan di background (daemon). */
+    public bool $daemon = false;
+
+    /** Batas memori buffer per arah (byte). */
+    public int $bufferLimit = 2 * 1024 * 1024;
+
+    public static function load(array $options = []): self
+    {
+        $config = new self();
+        $created = new \ReflectionClass(self::class);
+
+        // Environment variable lebih dulu, lalu opsi CLI menimpanya.
+        $envMap = [
+            'PHPPROXY_LISTEN' => 'listen',
+            'PHPPROXY_PORT' => 'port',
+            'PHPPROXY_SOCKS_PORT' => 'socks-port',
+            'PHPPROXY_PROXY_PORT' => 'proxy-port',
+            'PHPPROXY_STATUS_PORT' => 'status-port',
+            'PHPPROXY_MITM' => 'mitm',
+            'PHPPROXY_USER' => 'username',
+            'PHPPROXY_PASS' => 'password',
+            'PHPPROXY_REQUIRE_AUTH' => 'require-auth',
+            'PHPPROXY_DATA_DIR' => 'data-dir',
+            'PHPPROXY_LOG_LEVEL' => 'log-level',
+            'PHPPROXY_LOG_FILE' => 'log-file',
+            'PHPPROXY_UPSTREAM' => 'upstream',
+            'PHPPROXY_TIMEOUT' => 'timeout',
+            'PHPPROXY_IDLE_TIMEOUT' => 'idle-timeout',
+            'PHPPROXY_MAX_CONN' => 'max-conn',
+            'PHPPROXY_ALLOW' => 'allow',
+            'PHPPROXY_DENY_PORT' => 'deny-port',
+        ];
+
+        foreach ($envMap as $envName => $optionName) {
+            $value = getenv($envName);
+            if ($value !== false && $value !== '' && !isset($options[$optionName])) {
+                $options[$optionName] = $value;
+            }
+        }
+
+        // Alias yang tidak memetakan langsung ke nama properti.
+        if (array_key_exists('no-banner', $options)) {
+            $options['banner'] = self::toBool($options['no-banner']) ? '0' : '1';
+            unset($options['no-banner']);
+        }
+        if (array_key_exists('no-verify', $options) || array_key_exists('insecure', $options)) {
+            $options['verify-upstream'] = self::toBool($options['no-verify'] ?? $options['insecure'] ?? '1')
+                ? '0' : '1';
+            unset($options['no-verify'], $options['insecure']);
+        }
+        if (array_key_exists('verify', $options)) {
+            $options['verify-upstream'] = $options['verify'];
+            unset($options['verify']);
+        }
+
+        // Alias nama opsi -> nama properti (setelah camelize).
+        $aliases = [
+            'port' => 'httpPort',
+            'timeout' => 'connectTimeout',
+            'maxConn' => 'maxConnections',
+            'socks' => 'socksPort',
+            'status' => 'statusPort',
+            'listenHost' => 'listenHost',
+            'data' => 'dataDir',
+        ];
+
+        foreach ($options as $key => $value) {
+            $name = self::camelize($key);
+            $name = $aliases[$name] ?? $name;
+            if ($value === null || $value === '') {
+                continue;
+            }
+            if (!$created->hasProperty($name)) {
+                continue;
+            }
+            $prop = $created->getProperty($name);
+            $type = $prop->getType();
+            $typeName = $type instanceof \ReflectionNamedType ? $type->getName() : 'string';
+
+            switch ($typeName) {
+                case 'int':
+                    $prop->setValue($config, (int) $value);
+                    break;
+                case 'float':
+                    $prop->setValue($config, (float) $value);
+                    break;
+                case 'bool':
+                    $prop->setValue($config, self::toBool($value));
+                    break;
+                default:
+                    $prop->setValue($config, (string) $value);
+            }
+        }
+
+        $config->validate();
+
+        return $config;
+    }
+
+    private static function camelize(string $key): string
+    {
+        $key = preg_replace_callback(
+            '/-([a-z])/',
+            static fn (array $m): string => strtoupper($m[1]),
+            strtolower($key)
+        );
+
+        return (string) $key;
+    }
+
+    private static function toBool(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return $value !== 0;
+        }
+
+        return in_array(strtolower((string) $value), ['1', 'true', 'yes', 'on', 'y'], true);
+    }
+
+    public function validate(): void
+    {
+        foreach ([
+            'httpPort' => $this->httpPort,
+            'socksPort' => $this->socksPort,
+            'proxyPort' => $this->proxyPort,
+            'statusPort' => $this->statusPort,
+        ] as $name => $port) {
+            if ($port !== 0 && ($port < 1 || $port > 65535)) {
+                throw new InvalidArgumentException("{$name} tidak valid: {$port}");
+            }
+        }
+
+        if ($this->httpPort === 0 && $this->socksPort === 0 && $this->proxyPort === 0) {
+            throw new InvalidArgumentException('Minimal satu port (http/socks/proxy) harus aktif.');
+        }
+
+        $ports = array_filter([$this->httpPort, $this->socksPort, $this->proxyPort, $this->statusPort]);
+        if (count($ports) !== count(array_unique($ports))) {
+            throw new InvalidArgumentException('Port tidak boleh sama satu dengan lainnya.');
+        }
+
+        if ($this->connectTimeout <= 0) {
+            $this->connectTimeout = 10.0;
+        }
+        if ($this->idleTimeout <= 0) {
+            $this->idleTimeout = 120;
+        }
+        if ($this->maxConnections < 8) {
+            $this->maxConnections = 8;
+        }
+        if ($this->maxConnections > 1000) {
+            // stream_select() dibatasi ~1024 fd di banyak platform.
+            $this->maxConnections = 1000;
+        }
+        if ($this->dataDir === '') {
+            $this->dataDir = Paths::default()->base();
+        }
+
+        if ($this->requireAuth && ($this->username === '' || $this->password === '')) {
+            throw new InvalidArgumentException('Auth wajib aktif tetapi username/password kosong.');
+        }
+    }
+
+    public function authHeaderValue(): string
+    {
+        return $this->username . ':' . $this->password;
+    }
+
+    /** Apakah auth diaktifkan (username terisi). */
+    public function authEnabled(): bool
+    {
+        return $this->requireAuth || $this->username !== '';
+    }
+
+    public function allowNoAuth(): bool
+    {
+        return !$this->requireAuth;
+    }
+
+    public function pidFile(): string
+    {
+        return rtrim($this->dataDir, '/') . '/phpproxy.pid';
+    }
+
+    /**
+     * Simpan daftar port aktif agar perintah `status`/`stop` bisa
+     * menemukan dashboard & PID tanpa argumen tambahan.
+     */
+    public function saveRuntimeState(): void
+    {
+        $file = rtrim($this->dataDir, '/') . '/state.json';
+        @file_put_contents($file, (string) json_encode([
+            'pid' => getmypid(),
+            'httpPort' => $this->httpPort,
+            'socksPort' => $this->socksPort,
+            'proxyPort' => $this->proxyPort,
+            'statusPort' => $this->statusPort,
+            'listenHost' => $this->listenHost,
+            'startedAt' => date(DATE_ATOM),
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    }
+
+    /** @return array<string,mixed> */
+    public static function loadRuntimeState(): array
+    {
+        $config = self::load();
+        $file = rtrim($config->dataDir, '/') . '/state.json';
+        if (!is_file($file)) {
+            return [];
+        }
+        $data = json_decode((string) @file_get_contents($file), true);
+
+        return is_array($data) ? $data : [];
+    }
+}

@@ -1,0 +1,17 @@
+# Data runtime PHPProxy
+.phpproxy/
+data/
+*.pid
+*.log
+logs/
+
+# PHP
+vendor/
+composer.lock
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+.phpproxy-test/
