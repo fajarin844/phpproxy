@@ -38,6 +38,7 @@ cleanup() {
     [ -n "${AUTH_PROXY_PID:-}" ] && kill "$AUTH_PROXY_PID" 2>/dev/null
     [ -n "${MITM_PROXY_PID:-}" ] && kill "$MITM_PROXY_PID" 2>/dev/null
     [ -n "${HTTPS_FIXTURE_PID:-}" ] && kill "$HTTPS_FIXTURE_PID" 2>/dev/null
+    [ -n "${WEB_PID:-}" ] && kill "$WEB_PID" 2>/dev/null
     sleep 0.3
     rm -rf "$DATA_DIR"
 }
@@ -230,6 +231,22 @@ if [ "$STATUS_PORT" -gt 0 ]; then
     if curl -s -m 5 "http://127.0.0.1:$STATUS_PORT/" | grep -q 'PHPProxy'; then ok "/ (HTML dashboard)"; else bad "/ dashboard"; fi
     if curl -s -m 5 "http://127.0.0.1:$STATUS_PORT/metrics" | grep -q 'phpproxy_up 1'; then ok "/metrics (Prometheus)"; else bad "/metrics"; fi
 fi
+
+# ---------------------------------------------------------------------------
+section "6. Mode web (public/index.php — Pterodactyl / PHP website)"
+# ---------------------------------------------------------------------------
+WEB_PORT=$((HTTP_PORT + 5))
+"$PHP_BIN" -S "127.0.0.1:$WEB_PORT" -t "$ROOT/public" >/dev/null 2>&1 &
+WEB_PID=$!
+wait_port 127.0.0.1 "$WEB_PORT"
+
+if curl -s -m 5 "http://127.0.0.1:$WEB_PORT/" | grep -q 'PHPProxy'; then ok "public/index.php terbuka (folder public/ ada)"; else bad "dashboard web"; fi
+if curl -s -m 5 "http://127.0.0.1:$WEB_PORT/health" | grep -q '"ok"'; then ok "web /health"; else bad "web /health"; fi
+if curl -s -m 5 "http://127.0.0.1:$WEB_PORT/status" | grep -q 'PHPProxy'; then ok "web /status"; else bad "web /status"; fi
+CODE=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/run")
+if [ "$CODE" = "403" ]; then ok "web /run menolak GET tanpa token (403)"; else bad "web /run guard ($CODE)"; fi
+
+kill "$WEB_PID" 2>/dev/null; WEB_PID=""
 
 # ---------------------------------------------------------------------------
 kill "$PROXY_PID" 2>/dev/null; PROXY_PID=""

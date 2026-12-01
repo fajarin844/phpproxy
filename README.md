@@ -171,6 +171,11 @@ php bin/proxy.php version
 | `--daemon` | mati | Setara `start` |
 | `--no-banner` | — | Sembunyikan banner |
 
+Variabel environment tambahan: `PHPPROXY_PANEL_TOKEN` (token untuk `/run` & `/stop`),
+`PHPPROXY_ALLOW_REMOTE_RUN=1` (izinkan `/run` tanpa token — tidak disarankan),
+`PHPPROXY_PHP_BINARY` (binary PHP yang dipakai `/run`), `MODE` & `SERVER_PORT`
+(dipakai `start.sh`).
+
 ### Konfigurasi lewat environment
 
 Semua opsi juga terbaca dari environment (opsi CLI menimpanya):
@@ -235,6 +240,104 @@ pip install --proxy http://127.0.0.1:8080 requests
 ```
 
 ---
+
+## Menjalankan di Pterodactyl / panel game hosting
+
+Pterodactyl **bukan** tempat ideal untuk proxy: panel menjalankan *satu* proses
+foreground dan menganggap proses berhenti = server crash. Tapi PHPProxy bisa
+diadaptasi. Tiga hal yang perlu dipahami:
+
+1. Pesan seperti `Botkeep PHP website startup error: /home/container/public does not exist`
+   berasal dari **egg/startup command** yang dipakai, bukan dari PHPProxy.
+   Egg "PHP website" membutuhkan folder `public/` — sekarang folder itu **ada**
+   di repo ini, jadi error tersebut tidak muncul lagi.
+2. Mode `start` (daemon) membutuhkan `pcntl`+`posix`. Di image PHP Pterodactyl
+   biasanya tersedia; bila tidak, PHPProxy otomatis jalan di foreground.
+3. Proxy hanya bisa diakses lewat **port yang diizinkan** (Allocation) di panel.
+
+### Repo ini sekarang menyertakan
+
+```
+public/index.php   dashboard web + /status /health /metrics /ca.pem
+public/.htaccess   routing Apache
+start.sh           startup script untuk Pterodactyl (3 mode)
+```
+
+### Cara 1 — Egg "PHP website" (paling mudah)
+
+Startup command egg tersebut umumnya berbentuk:
+
+```sh
+if [ -f /home/container/public/index.php ]; then /usr/local/bin/php /home/container/public/index.php; else echo "..."; fi
+```
+
+Setelah menarik repo ini ke `/home/container`, file `public/index.php` sudah ada,
+sehingga server tidak lagi crash dan panel menampilkan dashboard PHPProxy.
+
+> Dashboard ini **tidak** menerima koneksi proxy (FPM/Apache bukan server socket).
+> Untuk proxy sungguhan gunakan Cara 2.
+
+### Cara 2 — Egg PHP/Python generik + `start.sh` (mode proxy)
+
+Buat egg baru (atau ubah egg yang ada) dengan:
+
+**Docker image:** `ghcr.io/pterodactyl/yolks:php_8.3` (atau image PHP lain yang ada).
+
+**Startup command:**
+
+```sh
+if [ -f /home/container/start.sh ]; then /bin/sh /home/container/start.sh; else /usr/local/bin/php /home/container/bin/proxy.php up; fi
+```
+
+**Environment / variabel egg:**
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `MODE` | `proxy` | `proxy` = HTTP+SOCKS5, `web` = dashboard saja, `panel` = keduanya |
+| `PHPPROXY_SOCKS_PORT` | `1080` | Port SOCKS5 (harus ada di Allocation) |
+| `PHPPROXY_LISTEN` | `0.0.0.0` | Alamat bind |
+| `PHPPROXY_LOG_LEVEL` | `info` | Level log |
+| `PHPPROXY_USER` / `PHPPROXY_PASS` | kosong | Aktifkan autentikasi |
+
+`SERVER_PORT` disuntik otomatis oleh Pterodactyl dan dipakai sebagai port proxy HTTP.
+
+Lalu di tab **Network** tambahkan Allocation untuk port `8080` (HTTP proxy) dan
+`1080` (SOCKS5). Alamat proxy menjadi `IP:PORT_ALLOCATION`.
+
+> **Penting:** port proxy akan tampil sebagai port server di panel. Agar tidak
+> dipakai orang lain, selalu set `PHPPROXY_USER` + `PHPPROXY_PASS` +
+> `PHPPROXY_REQUIRE_AUTH=1`.
+
+### Cara 3 — Dashboard web + proxy dari browser (`/run`)
+
+Mode `panel` menjalankan proxy di latar belakang lalu menyajikan dashboard lewat
+`php -S`:
+
+```sh
+MODE=panel /bin/sh start.sh
+```
+
+Dashboard menyediakan tombol endpoint `POST /run` untuk menyalakan proxy dari web.
+Aktifkan token agar aman:
+
+```bash
+PHPPROXY_PANEL_TOKEN=rahasia MODE=panel /bin/sh start.sh
+
+curl -X POST -H "X-Proxy-Token: rahasia" http://IP:PORT/run    # nyalakan
+curl -X POST -H "X-Proxy-Token: rahasia" http://IP:PORT/stop   # matikan
+curl http://IP:PORT/status                                     # cek status
+```
+
+Tanpa `PHPPROXY_PANEL_TOKEN`, `/run` dan `/stop` **ditolak** (403) kecuali
+`PHPPROXY_ALLOW_REMOTE_RUN=1` diset.
+
+### Catatan penting di Pterodactyl
+
+- Jangan pakai `MODE=web` lalu mengira itu proxy — halaman web tidak bisa meneruskan koneksi proxy.
+- `start.sh` mencari `php` di `PATH`, lalu `/usr/local/bin/php`, lalu `/usr/bin/php`. Kalau tidak ada, berarti image bukan PHP.
+- Panel akan menampilkan status **berjalan** selama proses foreground (`start.sh`) hidup.
+- Batas RAM panel: proxy mentransfer data streaming, tapi mitm/multi-koneksi bisa memakan memori; mulai dari 512 MB.
+- Jangan mengaktifkan `--mitm` di server publik.
 
 ## HTTPS interception (MITM)
 
@@ -323,6 +426,7 @@ curl -H "X-Proxy-Token: rahasia" http://127.0.0.1:8081/status
 ```
 phpproxy/
 ├── bin/proxy.php            # entry point CLI
+├── public/index.php         # dashboard web + /status, /run, /stop (Pterodactyl/hosting)
 ├── src/
 │   ├── Cli.php              # perintah & parsing opsi
 │   ├── Config.php           # konfigurasi (CLI + env)

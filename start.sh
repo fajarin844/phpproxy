@@ -1,0 +1,56 @@
+#!/bin/sh
+# =============================================================================
+# PHPProxy — startup script untuk Pterodactyl / Docker / panel.
+#
+#   ./start.sh                 # mode proxy penuh (HTTP + SOCKS5)
+#   MODE=web ./start.sh        # mode dashboard web (php -S di public/)
+#   MODE=panel ./start.sh      # mode "website": jalan di background + php -S
+#
+# Port HTTP  : $SERVER_PORT (disuntik Pterodactyl) atau $PHPPROXY_PORT atau 8080
+# Port SOCKS : $PHPPROXY_SOCKS_PORT atau 1080
+# =============================================================================
+set -u
+
+DIR=$(cd "$(dirname "$0")" && pwd)
+cd "$DIR" || exit 1
+
+if command -v php >/dev/null 2>&1; then
+    PHP=php
+elif [ -x /usr/local/bin/php ]; then
+    PHP=/usr/local/bin/php
+elif [ -x /usr/bin/php ]; then
+    PHP=/usr/bin/php
+else
+    echo "[PHPProxy] PHP tidak ditemukan di container ini."
+    echo "[PHPProxy] Egg yang dipakai bukan egg PHP, atau image tidak memuat PHP."
+    exit 1
+fi
+
+PORT=${SERVER_PORT:-${PHPPROXY_PORT:-8080}}
+SOCKS_PORT=${PHPPROXY_SOCKS_PORT:-1080}
+BIND=${PHPPROXY_LISTEN:-0.0.0.0}
+MODE=${MODE:-proxy}
+
+echo "[PHPProxy] PHP      : $($PHP -r 'echo PHP_VERSION;' 2>/dev/null)"
+echo "[PHPProxy] Mode     : $MODE"
+echo "[PHPProxy] Direktori: $DIR"
+
+case "$MODE" in
+    web)
+        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/public/"
+        exec "$PHP" -S "$BIND:$PORT" -t "$DIR/public"
+        ;;
+    panel)
+        # Dashboard web + proxy berjalan di latar belakang.
+        echo "[PHPProxy] Menjalankan proxy di latar belakang..."
+        "$PHP" "$DIR/bin/proxy.php" start --no-banner --listen "$BIND" \
+            --port "$PORT" --socks-port "$SOCKS_PORT" || true
+        echo "[PHPProxy] Dashboard web di http://$BIND:$PORT/public/"
+        exec "$PHP" -S "$BIND:$PORT" -t "$DIR/public"
+        ;;
+    *)
+        echo "[PHPProxy] Proxy HTTP : $BIND:$PORT"
+        echo "[PHPProxy] SOCKS5     : $BIND:$SOCKS_PORT"
+        exec "$PHP" "$DIR/bin/proxy.php" up --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT"
+        ;;
+esac
