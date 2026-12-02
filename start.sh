@@ -1,6 +1,7 @@
 #!/bin/sh
 # =============================================================================
-# PHPProxy — startup script untuk Pterodactyl / Docker / panel.
+# PHPProxy — startup script OPSIONAL untuk Pterodactyl / Docker.
+# Untuk pemakaian biasa Anda tidak butuh file ini: cukup `php phpproxy.php up`.
 #
 #   ./start.sh                 # mode proxy penuh (HTTP + SOCKS5)
 #   MODE=web ./start.sh        # mode dashboard web (php -S di public/)
@@ -55,7 +56,7 @@ case "$MODE" in
         echo "[PHPProxy] Menjalankan proxy di latar belakang (HTTP $PORT)..."
         # FALLBACK=0: kalau pcntl/posix tidak ada, jangan blokir foreground —
         # dashboard tetap tampil dan proxy bisa dinyalakan lewat POST /run.
-        if ! PHPPROXY_FOREGROUND_FALLBACK=0 "$PHP" "$DIR/bin/proxy.php" start --no-banner \
+        if ! PHPPROXY_FOREGROUND_FALLBACK=0 "$PHP" "$DIR/phpproxy.php" start --no-banner \
             --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT" --status-port 0; then
             echo "[PHPProxy] Proxy belum jalan otomatis (tanpa pcntl). Nyalakan lewat POST /run."
         fi
@@ -72,6 +73,6 @@ case "$MODE" in
     *)
         echo "[PHPProxy] Proxy HTTP : $BIND:$PORT"
         echo "[PHPProxy] SOCKS5     : $BIND:$SOCKS_PORT"
-        exec "$PHP" "$DIR/bin/proxy.php" up --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT"
+        exec "$PHP" "$DIR/phpproxy.php" up --listen "$BIND" --port "$PORT" --socks-port "$SOCKS_PORT"
         ;;
 esac

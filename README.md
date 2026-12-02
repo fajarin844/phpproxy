@@ -1,194 +1,134 @@
 # PHPProxy
 
-**Server proxy HTTP + SOCKS5 (dan HTTPS interception) yang ditulis 100% dengan PHP murni** — tanpa Composer, tanpa ekstensi wajib di luar PHP inti, tanpa file biner tambahan.
+**Proxy HTTP + SOCKS5 dalam satu file PHP.** Tanpa Composer, tanpa instalasi, tanpa dependensi.
 
-Cukup satu perintah dan satu binary PHP:
+## Pakai (3 langkah)
+
+1. Punya **PHP 8.0+** (`php -v`). Windows: unduh zip di <https://windows.php.net/download/>, ekstrak ke `C:\php`, tambahkan ke PATH.
+2. Unduh **[`phpproxy.php`](phpproxy.php)** — satu file itu adalah seluruh program.
+3. Jalankan:
 
 ```bash
-php bin/proxy.php up
+php phpproxy.php up
 ```
 
-Lalu arahkan aplikasi/browser ke proxy:
+Selesai. Proxy menyala di:
 
 | Jenis | Alamat |
 |---|---|
-| Proxy HTTP | `127.0.0.1:8080` |
+| HTTP proxy | `127.0.0.1:8080` |
 | SOCKS5 | `127.0.0.1:1080` |
 | Dashboard | <http://127.0.0.1:8081> |
 
-```bash
-curl -x http://127.0.0.1:8080 https://example.com
-curl -x socks5h://127.0.0.1:1080 https://example.com
-```
-
----
-
-## Fitur
-
-- **Proxy HTTP penuh** — metode apa pun (GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS), `Content-Length` maupun `Transfer-Encoding: chunked`, body diteruskan streaming (bukan ditampung di memori), keep-alive + pipelining.
-- **Tunnel `CONNECT`** — HTTPS/WebSocket/TLS apa pun lewat tunnel byte-per-byte.
-- **SOCKS5 (RFC 1928)** — IPv4, IPv6, dan nama domain (`socks5h`), plus autentikasi username/password (RFC 1929). Tidak butuh ekstensi `sockets`.
-- **HTTPS interception / MITM (opsional)** — sertifikat per-host dibuat on-the-fly dengan root CA lokal (RSA 2048 + SAN), sehingga isi HTTPS bisa dibaca/di-log/dimodifikasi. Tanpa `--mitm`, HTTPS tetap ujung-ke-ujung.
-- **Autentikasi Basic** untuk proxy HTTP dan user/pass untuk SOCKS5, timing-safe (`hash_equals`).
-- **Dashboard status** — HTML realtime, JSON, health check, metrik Prometheus, dan unduhan `ca.pem`.
-- **Whitelist host & pemblokiran port** — mis. blokir SMTP keluar supaya proxy tidak disalahgunakan.
-- **Rantai upstream proxy** — teruskan ke proxy lain (mis. Tor/VPN) via `--upstream`.
-- **Daemon** (`start`/`stop`/`status`/`restart`), file PID, rotasi-safe log file.
-- **Portabel** — Linux, macOS, Windows, Termux/Android. Tanpa `pcntl`/`posix` tetap jalan (mode foreground).
-- **Satu proses, event loop `stream_select()`** — tidak perlu worker/fork.
-
----
-
-## Persyaratan
-
-- **PHP 8.0+** (disarankan 8.1+), dengan fungsi stream standar (`stream_socket_server`, `stream_socket_client`, `stream_select`) — tersedia di semua build PHP normal.
-- Untuk **MITM**: ekstensi `openssl` (bawaan hampir semua distribusi).
-- Untuk **daemon** (`start`): ekstensi `pcntl` + `posix` (Linux/macOS). Tanpa itu gunakan `up` di foreground.
-
-Cek lingkungan dengan:
+Uji:
 
 ```bash
-php bin/proxy.php test
+curl -x http://127.0.0.1:8080 https://api.github.com/
+curl -x socks5h://127.0.0.1:1080 https://api.github.com/
 ```
 
-Contoh keluaran:
+> **Satu file, tanpa instalasi, tanpa config.** Semua opsi punya default yang langsung jalan.
 
-```
-Pemeriksaan lingkungan PHPProxy
-------------------------------------------
-PHP >= 8.0                   [ OK ]
-stream_socket_server         [ OK ]
-stream_socket_client         [ OK ]
-stream_select                [ OK ]
-openssl (MITM)               [ OK ]
-pcntl (daemon/signal)        [ OK ]
-posix (daemon)               [ OK ]
-sockets (opsional)           [ OK ]
-------------------------------------------
-PHP 8.5.12 · Linux · cli
-Data dir default: /home/user/.phpproxy
-```
-
-> Di PHP yang tidak punya OpenSSL, semua fitur tetap berjalan kecuali MITM.
-
----
-
-## Instalasi
-
-Tidak ada dependensi. Cukup salin folder ini:
+## Perintah
 
 ```bash
-git clone <repo> phpproxy
-cd phpproxy
-php bin/proxy.php up
+php phpproxy.php up        # jalankan (foreground, Ctrl+C untuk berhenti)
+php phpproxy.php start     # jalankan di latar belakang
+php phpproxy.php status    # cek status + port
+php phpproxy.php stop      # hentikan
 ```
 
-Atau ambil hanya dua hal — folder `src/` dan `bin/proxy.php` — lalu jalankan.
+Butuh proxy dari perangkat lain (HP, TV, laptop lain)? Cukup satu tambahan:
 
-### Menjalankan lebih permanen
+```bash
+php phpproxy.php up --listen 0.0.0.0 --username budi --password rahasia --require-auth
+```
 
-**Linux (systemd)** — buat `/etc/systemd/system/phpproxy.service`:
+Lalu di perangkat itu isi proxy `IP_KOMPUTER:8080` dengan user/pass di atas. Jangan lupa buka port di firewall.
+
+## Opsi yang sering dipakai
+
+| Opsi | Default | Keterangan |
+|---|---|---|
+| `--port <n>` | `8080` | Port HTTP proxy |
+| `--socks-port <n>` | `1080` | Port SOCKS5 (`0` = mati) |
+| `--listen <ip>` | `0.0.0.0` | Alamat bind |
+| `--username` / `--password` | kosong | Login proxy |
+| `--require-auth` | mati | Tolak klien tanpa login |
+| `--status-port <n>` | `8081` | Dashboard (`0` = mati) |
+| `--mitm` | mati | Intersepsi HTTPS (butuh `openssl`) |
+| `--allow` / `--deny-port` | semua | Batasi tujuan |
+
+Semua opsi juga bisa lewat environment (`PHPPROXY_PORT`, `PHPPROXY_USER`, …) atau `php phpproxy.php help`.
+
+## Kalau mau otomatis hidup
+
+**Linux (systemd)** — `/etc/systemd/system/phpproxy.service`:
 
 ```ini
 [Unit]
-Description=PHPProxy (HTTP + SOCKS5 proxy)
+Description=PHPProxy
 After=network-online.target
-Wants=network-online.target
 
 [Service]
-Type=simple
-User=nobody
-ExecStart=/usr/bin/php /opt/phpproxy/bin/proxy.php up --no-banner
-Environment=PHPPROXY_DATA_DIR=/var/lib/phpproxy
-Restart=on-failure
-NoNewPrivileges=true
-ProtectSystem=full
-PrivateTmp=true
+ExecStart=/usr/bin/php /opt/phpproxy/phpproxy.php up --no-banner
+Restart=always
 
 [Install]
 WantedBy=multi-user.target
 ```
 
 ```bash
-sudo systemctl daemon-reload
 sudo systemctl enable --now phpproxy
 ```
 
-**Android/Termux**:
+**Windows** — buat `jalankan-proxy.bat` di folder yang sama:
 
-```bash
-pkg install php
-php bin/proxy.php up --listen 0.0.0.0
+```bat
+@echo off
+php phpproxy.php up
+pause
 ```
 
-**Windows** (PowerShell):
+Klik dua kali untuk menyalakan.
 
-```powershell
-php .\bin\proxy.php up
+## Memasang di klien
+
+| Klien | Setelan |
+|---|---|
+| Firefox | Settings → Network → Manual → HTTP Proxy `127.0.0.1:8080`, SOCKS v5 `127.0.0.1:1080` |
+| Chrome | `chrome.exe --proxy-server="http://127.0.0.1:8080"` |
+| Windows | `netsh winhttp set proxy 127.0.0.1:8080` |
+| curl | `curl -x http://127.0.0.1:8080 URL` |
+| git | `git config --global http.proxy http://127.0.0.1:8080` |
+| npm | `npm config set proxy http://127.0.0.1:8080` |
+
+## Struktur (kalau mau mengubah kode)
+
 ```
+phpproxy.php        ← file tunggal siap pakai (hasil build, jangan diedit)
+src/                ← sumber sebenarnya
+bin/proxy.php       ← entry point versi modular
+tools/build-single.php  ← gabungkan src/ → phpproxy.php
+tests/run.sh        ← uji otomatis
+public/, start.sh   ← opsional, khusus Pterodactyl (tidak perlu untuk pemakaian biasa)
+```
+
+Setelah mengubah `src/`, jalankan ulang `php tools/build-single.php`.
 
 ---
 
-## Perintah
+## Detail teknis
 
-```bash
-php bin/proxy.php up [opsi]        # jalankan proxy (foreground)
-php bin/proxy.php start [opsi]     # jalankan di latar belakang (daemon)
-php bin/proxy.php stop             # hentikan proses
-php bin/proxy.php restart [opsi]   # restart
-php bin/proxy.php status           # proses + statistik ringkas
-php bin/proxy.php ca init          # buat root CA (untuk --mitm)
-php bin/proxy.php ca show          # info CA + cara instal
-php bin/proxy.php ca export [file] # ekspor ca.pem
-php bin/proxy.php test             # cek lingkungan PHP
-php bin/proxy.php version
-```
+- Proxy HTTP penuh: metode apa pun, `Content-Length` maupun `Transfer-Encoding: chunked`, body streaming, keep-alive + pipelining.
+- `CONNECT` untuk HTTPS/WebSocket/TLS apa pun (tunnel byte-per-byte).
+- SOCKS5 RFC 1928/1929: IPv4, IPv6, domain (`socks5h`), user/pass. Tidak butuh ekstensi `sockets`.
+- MITM opsional (RSA 2048 + SAN, root CA lokal) untuk membaca isi HTTPS; tanpa `--mitm` HTTPS tetap ujung-ke-ujung.
+- Auth timing-safe (`hash_equals`), whitelist host, blokir port keluar, rantai `--upstream`.
+- Satu proses, event loop `stream_select()`; tanpa `pcntl`/`posix` tetap jalan di foreground.
+- Portabel: Linux, macOS, Windows, Termux.
 
-### Semua opsi
-
-| Opsi | Default | Keterangan |
-|---|---|---|
-| `--port <n>` | `8080` | Port proxy HTTP (`CONNECT` + absolute-form) |
-| `--socks-port <n>` | `1080` | Port SOCKS5 (`0` = nonaktif) |
-| `--proxy-port <n>` | mati | Port proxy HTTP kedua (untuk VPN yang hanya membuka port 80) |
-| `--status-port <n>` | `8081` | Port dashboard (`0` = nonaktif) |
-| `--listen <ip>` | `0.0.0.0` | Alamat bind |
-| `--username` / `--password` | kosong | Kredensial untuk HTTP Basic & SOCKS5 user/pass |
-| `--require-auth` | mati | Tolak klien tanpa kredensial |
-| `--mitm` | mati | Aktifkan HTTPS interception |
-| `--mitm-ports <daftar>` | `443` | Port yang di-intercept, mis. `443,8443` atau `*` |
-| `--allow <daftar>` | semua | Whitelist host, mis. `*.google.com,github.com` |
-| `--deny-port <daftar>` | kosong | Port diblokir, mis. `25,465,587` |
-| `--upstream <url>` | kosong | Rantai ke proxy lain: `http://user:pass@host:port` |
-| `--data-dir <dir>` | `~/.phpproxy` | Direktori data (CA, cert, log, pid) |
-| `--log-level <level>` | `info` | `debug`, `info`, `warn`, `error`, `off` |
-| `--log-file <file>` | kosong | Tulis log ke file (append) |
-| `--timeout <detik>` | `10` | Timeout koneksi upstream |
-| `--idle-timeout <detik>` | `120` | Putus koneksi idle |
-| `--max-conn <n>` | `512` | Batas koneksi simultan |
-| `--verify-upstream` / `--no-verify` | verifikasi | Aktifkan/matikan verifikasi sertifikat server asli |
-| `--ca-file <path>` | auto | CA bundle untuk verifikasi server asli |
-| `--daemon` | mati | Setara `start` |
-| `--no-banner` | — | Sembunyikan banner |
-
-Variabel environment tambahan: `PHPPROXY_PANEL_TOKEN` (token untuk `/run` & `/stop`),
-`PHPPROXY_ALLOW_REMOTE_RUN=1` (izinkan `/run` tanpa token — tidak disarankan),
-`PHPPROXY_PHP_BINARY` (binary PHP yang dipakai `/run`), `MODE` & `SERVER_PORT`
-(dipakai `start.sh`).
-
-### Konfigurasi lewat environment
-
-Semua opsi juga terbaca dari environment (opsi CLI menimpanya):
-
-```bash
-PHPPROXY_PORT=9090 PHPPROXY_SOCKS_PORT=1081 PHPPROXY_MITM=1 php bin/proxy.php up
-```
-
-`PHPPROXY_LISTEN`, `PHPPROXY_PORT`, `PHPPROXY_SOCKS_PORT`, `PHPPROXY_PROXY_PORT`,
-`PHPPROXY_STATUS_PORT`, `PHPPROXY_MITM`, `PHPPROXY_MITM_PORTS`, `PHPPROXY_USER`,
-`PHPPROXY_PASS`, `PHPPROXY_REQUIRE_AUTH`, `PHPPROXY_DATA_DIR`, `PHPPROXY_LOG_LEVEL`,
-`PHPPROXY_LOG_FILE`, `PHPPROXY_UPSTREAM`, `PHPPROXY_TIMEOUT`, `PHPPROXY_IDLE_TIMEOUT`,
-`PHPPROXY_MAX_CONN`, `PHPPROXY_ALLOW`, `PHPPROXY_DENY_PORT`, `PHPPROXY_STATUS_TOKEN`.
+Ketersediaan: cek dengan `php phpproxy.php test`.
 
 ---
 
@@ -241,121 +181,6 @@ pip install --proxy http://127.0.0.1:8080 requests
 
 ---
 
-## Menjalankan di Pterodactyl / panel game hosting
-
-Pterodactyl **bukan** tempat ideal untuk proxy: panel menjalankan *satu* proses
-foreground dan menganggap proses berhenti = server crash. Tapi PHPProxy bisa
-diadaptasi. Tiga hal yang perlu dipahami:
-
-1. Pesan seperti `Botkeep PHP website startup error: /home/container/public does not exist`
-   berasal dari **egg/startup command** yang dipakai, bukan dari PHPProxy.
-   Egg "PHP website" membutuhkan folder `public/` — sekarang folder itu **ada**
-   di repo ini, jadi error tersebut tidak muncul lagi.
-2. Mode `start` (daemon) membutuhkan `pcntl`+`posix`. Di image PHP Pterodactyl
-   biasanya tersedia; bila tidak, PHPProxy otomatis jalan di foreground.
-3. Proxy hanya bisa diakses lewat **port yang diizinkan** (Allocation) di panel.
-
-### Repo ini sekarang menyertakan
-
-```
-public/index.php   dashboard web + /status /health /metrics /ca.pem
-public/.htaccess   routing Apache
-start.sh           startup script untuk Pterodactyl (3 mode)
-```
-
-### Cara 1 — Egg "PHP website" (paling mudah)
-
-Startup command egg tersebut umumnya berbentuk:
-
-```sh
-if [ -f /home/container/public/index.php ]; then /usr/local/bin/php /home/container/public/index.php; else echo "..."; fi
-```
-
-Setelah menarik repo ini ke `/home/container`, file `public/index.php` sudah ada,
-sehingga server tidak lagi crash dan panel menampilkan dashboard PHPProxy.
-
-> Dashboard ini **tidak** menerima koneksi proxy (FPM/Apache bukan server socket).
-> Untuk proxy sungguhan gunakan Cara 2.
-
-### Cara 2 — Egg PHP/Python generik + `start.sh` (mode proxy)
-
-Buat egg baru (atau ubah egg yang ada) dengan:
-
-**Docker image:** `ghcr.io/pterodactyl/yolks:php_8.3` (atau image PHP lain yang ada).
-
-**Startup command:**
-
-```sh
-if [ -f /home/container/start.sh ]; then /bin/sh /home/container/start.sh; else /usr/local/bin/php /home/container/bin/proxy.php up; fi
-```
-
-**Environment / variabel egg:**
-
-| Variabel | Default | Keterangan |
-|---|---|---|
-| `MODE` | `proxy` | `proxy` = HTTP+SOCKS5, `web` = dashboard saja, `panel` = keduanya |
-| `PHPPROXY_SOCKS_PORT` | `1080` | Port SOCKS5 (harus ada di Allocation) |
-| `PHPPROXY_LISTEN` | `0.0.0.0` | Alamat bind |
-| `PHPPROXY_LOG_LEVEL` | `info` | Level log |
-| `PHPPROXY_WEB_PORT` | `8081` | Port dashboard pada `MODE=panel` |
-| `PHPPROXY_PANEL_TOKEN` | kosong | Token untuk `POST /run` & `/stop` |
-| `PHPPROXY_USER` / `PHPPROXY_PASS` | kosong | Aktifkan autentikasi |
-
-`SERVER_PORT` disuntik otomatis oleh Pterodactyl dan dipakai sebagai port proxy HTTP.
-
-Lalu di tab **Network** tambahkan Allocation untuk port `8080` (HTTP proxy) dan
-`1080` (SOCKS5). Alamat proxy menjadi `IP:PORT_ALLOCATION`.
-
-> **Penting:** port proxy akan tampil sebagai port server di panel. Agar tidak
-> dipakai orang lain, selalu set `PHPPROXY_USER` + `PHPPROXY_PASS` +
-> `PHPPROXY_REQUIRE_AUTH=1`.
-
-### Cara 3 — Dashboard web + proxy dari browser (`/run`)
-
-Mode `panel` menjalankan proxy di latar belakang lalu menyajikan dashboard lewat
-`php -S`:
-
-```sh
-MODE=panel /bin/sh start.sh
-```
-
-**Port dipisah** agar tidak bentrok (satu port hanya untuk satu listener):
-
-| Layanan | Port |
-|---|---|
-| Proxy HTTP | `$SERVER_PORT` (alokasi utama, mis. 8080) |
-| SOCKS5 | `$PHPPROXY_SOCKS_PORT` (default 1080) |
-| Dashboard | `$PHPPROXY_WEB_PORT` (default 8081) |
-
-Jadi di panel Anda perlu **tiga** allocation: 8080, 1080, dan 8081.
-Dashboard selalu memakai `PHPPROXY_WEB_PORT`; bila angka itu sama dengan
-`$SERVER_PORT`, `start.sh` otomatis memakai `port + 1`.
-
-Dashboard menyediakan tombol endpoint `POST /run` untuk menyalakan proxy dari web.
-Aktifkan token agar aman:
-
-```bash
-PHPPROXY_PANEL_TOKEN=rahasia MODE=panel /bin/sh start.sh
-
-curl -X POST -H "X-Proxy-Token: rahasia" http://IP:PORT/run    # nyalakan
-curl -X POST -H "X-Proxy-Token: rahasia" http://IP:PORT/stop   # matikan
-curl http://IP:PORT/status                                     # cek status
-```
-
-Tanpa `PHPPROXY_PANEL_TOKEN`, `/run` dan `/stop` **ditolak** (403) kecuali
-`PHPPROXY_ALLOW_REMOTE_RUN=1` diset.
-
-### Catatan penting di Pterodactyl
-
-- Jangan pakai `MODE=web` lalu mengira itu proxy — halaman web tidak bisa meneruskan koneksi proxy.
-- `start.sh` mencari `php` di `PATH`, lalu `/usr/local/bin/php`, lalu `/usr/bin/php`. Kalau tidak ada, berarti image bukan PHP.
-- Panel akan menampilkan status **berjalan** selama proses foreground (`start.sh`) hidup.
-- Tanpa ekstensi `pcntl`/`posix` (image minimal), `MODE=panel` tetap menyajikan dashboard;
-  nyalakan proxy lewat tombol **Nyalakan proxy** (atau `POST /run`).
-- `MODE=web` memakai `$SERVER_PORT` untuk dashboard karena tidak menjalankan proxy.
-- Batas RAM panel: proxy mentransfer data streaming, tapi mitm/multi-koneksi bisa memakan memori; mulai dari 512 MB.
-- Jangan mengaktifkan `--mitm` di server publik.
-
 ## HTTPS interception (MITM)
 
 Secara default, permintaan `https://` diteruskan sebagai tunnel TLS buta — proxy tidak bisa melihat isinya (sama seperti proxy pada umumnya). Dengan `--mitm`, PHPProxy melakukan terminasi TLS:
@@ -369,7 +194,7 @@ klien ──TLS(sertifikat dari CA lokal)──► PHPProxy ──TLS(sertifikat
 1. Jalankan dengan MITM:
 
    ```bash
-   php bin/proxy.php up --mitm
+   php phpproxy.php up --mitm
    ```
 
    Root CA otomatis dibuat di `~/.phpproxy/conf/ca/ca.pem`.
@@ -411,7 +236,7 @@ curl -x socks5://127.0.0.1:1080  https://example.com   # DNS di-resolve klien
 Dengan autentikasi:
 
 ```bash
-php bin/proxy.php up --username budi --password rahasia --require-auth
+php phpproxy.php up --username budi --password rahasia --require-auth
 curl -x socks5h://budi:rahasia@127.0.0.1:1080 https://example.com
 ```
 
@@ -427,12 +252,13 @@ curl -x socks5h://budi:rahasia@127.0.0.1:1080 https://example.com
 | `/status` | Statistik JSON (uptime, request, byte, host teratas, memori) |
 | `/health` | `{"ok":true}` untuk health check |
 | `/metrics` | Metrik format Prometheus |
+| `/diag` | Diagnostik: ekstensi PHP, binary, dan port yang benar-benar terbuka |
 | `/ca.pem` | Unduh sertifikat root CA |
 
 Lindungi dashboard dengan token:
 
 ```bash
-PHPPROXY_STATUS_TOKEN=rahasia php bin/proxy.php up
+PHPPROXY_STATUS_TOKEN=rahasia php phpproxy.php up
 curl -H "X-Proxy-Token: rahasia" http://127.0.0.1:8081/status
 ```
 
@@ -443,7 +269,7 @@ curl -H "X-Proxy-Token: rahasia" http://127.0.0.1:8081/status
 ```
 phpproxy/
 ├── bin/proxy.php            # entry point CLI
-├── public/index.php         # dashboard web + /status, /run, /stop (Pterodactyl/hosting)
+├── phpproxy.php             # ★ file tunggal siap pakai (hasil build)
 ├── src/
 │   ├── Cli.php              # perintah & parsing opsi
 │   ├── Config.php           # konfigurasi (CLI + env)

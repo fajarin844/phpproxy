@@ -232,6 +232,73 @@ switch ($path) {
         $send(200, 'application/json', json_encode(['stopped' => $stopped, 'pid' => $pid]) ?: '{}');
         break;
 
+    case '/diag':
+        // Diagnostik: kenapa proxy tidak mau jalan di container ini?
+        $checks = [];
+        $add = static function (string $name, bool $ok, string $detail) use (&$checks): void {
+            $checks[] = ['check' => $name, 'ok' => $ok, 'detail' => $detail];
+        };
+
+        $add('PHP >= 8.0', PHP_VERSION_ID >= 80000, PHP_VERSION . ' · ' . PHP_SAPI);
+        foreach (['stream_socket_server', 'stream_socket_client', 'stream_select'] as $fn) {
+            $add($fn, function_exists($fn), function_exists($fn) ? 'tersedia' : 'TIDAK ADA — proxy tidak bisa jalan');
+        }
+        $add('openssl (MITM)', extension_loaded('openssl'), extension_loaded('openssl') ? 'tersedia' : 'tidak ada (MITM nonaktif)');
+        $add('pcntl (daemon)', function_exists('pcntl_fork'), function_exists('pcntl_fork') ? 'tersedia' : 'tidak ada — mode start tidak bisa daemon');
+        $add('posix (sinyal)', function_exists('posix_kill'), function_exists('posix_kill') ? 'tersedia' : 'tidak ada — stop lewat PID terbatas');
+
+        // Binary PHP untuk menjalankan proxy dari /run.
+        $binary = (string) (getenv('PHPPROXY_PHP_BINARY') ?: '');
+        if ($binary === '') {
+            $candidate = PHP_BINDIR . '/php';
+            $binary = is_file($candidate) && is_executable($candidate) ? $candidate : PHP_BINARY;
+        }
+        $isRealPhp = preg_match('/(^|\/)php[0-9.]*$/', basename($binary)) === 1;
+        $add('Binary PHP (/run)', $isRealPhp,
+            $binary . ($isRealPhp ? '' : ' ← bukan CLI php; set PHPPROXY_PHP_BINARY'));
+
+        $dataDir = rtrim($config->dataDir, '/');
+        $add('Data dir writable', is_dir($dataDir) ? is_writable($dataDir) : is_writable(dirname($dataDir) ?: '/'),
+            $dataDir);
+
+        // Apakah port proxy benar-benar mendengarkan (dari dalam container)?
+        $probe = static function (int $port): string {
+            if ($port <= 0) {
+                return 'nonaktif';
+            }
+            $errno = 0;
+            $errstr = '';
+            $conn = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $errstr, 1.0);
+            if ($conn === false) {
+                return 'TERTUTUP (' . ($errstr !== '' ? $errstr : 'connection refused') . ')';
+            }
+            fclose($conn);
+            return 'TERBUKA';
+        };
+        // Port efektif: state.json (proses berjalan) lebih akurat daripada env dashboard.
+        $state = $status['state'] ?? [];
+        $httpPort = (int) ($state['httpPort'] ?? $config->httpPort);
+        $socksPort = (int) ($state['socksPort'] ?? $config->socksPort);
+        $add('Port HTTP ' . $httpPort, $httpPort > 0 && $probe($httpPort) === 'TERBUKA', $probe($httpPort));
+        $add('Port SOCKS5 ' . $socksPort, $socksPort > 0 && $probe($socksPort) === 'TERBUKA', $probe($socksPort));
+
+        // Port hanya relevan bila proxy sedang berjalan.
+        $ok = !in_array(false, array_column(array_filter($checks, static fn (array $c): bool =>
+            !str_starts_with($c['check'], 'Port ')), 'ok'), true)
+            && (!$status['running'] || !in_array(false, array_column(array_filter($checks, static fn (array $c): bool =>
+                str_starts_with($c['check'], 'Port ')), 'ok'), true));
+
+        $send(200, 'application/json', json_encode([
+            'ok' => $ok,
+            'running' => $status['running'],
+            'pid' => $status['pid'],
+            'php' => PHP_VERSION,
+            'sapi' => PHP_SAPI,
+            'dataDir' => $config->dataDir,
+            'checks' => $checks,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        break;
+
     case '/metrics':
         $prefix = 'phpproxy_';
         $lines = [
@@ -332,6 +399,7 @@ switch ($path) {
             . '<div class="kv"><span>JSON status</span><a href="status">/status</a></div>'
             . '<div class="kv"><span>Health</span><a href="health">/health</a></div>'
             . '<div class="kv"><span>Metrik</span><a href="metrics">/metrics</a></div>'
+            . '<div class="kv"><span>Diagnostik</span><a href="diag">/diag</a></div>'
             . '<div class="kv"><span>Sertifikat CA</span><a href="ca.pem">/ca.pem</a></div>'
             . '</section></main><footer>PHPProxy · proxy HTTP + SOCKS5 dalam PHP murni</footer>'
             . '</body></html>';

@@ -55,6 +55,11 @@ final class ProxyServer
         }
     }
 
+    public function config(): Config
+    {
+        return $this->config;
+    }
+
     public function ca(): ?CertificateAuthority
     {
         return $this->ca;
