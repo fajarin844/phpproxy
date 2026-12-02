@@ -9,6 +9,12 @@ final class Config
 {
     public const VERSION = '1.0.0';
 
+    /** Port HTTP default bila tidak ada --port / env. */
+    public const DEFAULT_HTTP_PORT = 8080;
+
+    /** Apakah port HTTP disebut eksplisit lewat CLI/env (bukan default). */
+    private static bool $httpPortExplicit = false;
+
     /** Alamat bind (default semua antarmuka). */
     public string $listenHost = '0.0.0.0';
 
@@ -80,6 +86,7 @@ final class Config
     public static function load(array $options = []): self
     {
         $config = new self();
+        self::$httpPortExplicit = false;
         $created = new \ReflectionClass(self::class);
 
         // Environment variable lebih dulu, lalu opsi CLI menimpanya.
@@ -137,6 +144,13 @@ final class Config
             'data' => 'dataDir',
         ];
 
+        // Hosting menyuntik port lewat $SERVER_PORT / $PORT. Dipakai sebagai
+        // default port HTTP HANYA bila user tidak menyebut --port/PHPPROXY_PORT.
+        $envPort = (int) (getenv('SERVER_PORT') ?: (getenv('PORT') ?: 0));
+        if ($envPort >= 1 && $envPort <= 65535 && !isset($options['port'])) {
+            $options['port'] = (string) $envPort;
+        }
+
         foreach ($options as $key => $value) {
             $name = self::camelize($key);
             $name = $aliases[$name] ?? $name;
@@ -153,6 +167,9 @@ final class Config
             switch ($typeName) {
                 case 'int':
                     $prop->setValue($config, (int) $value);
+                    if ($name === 'httpPort') {
+                        self::$httpPortExplicit = true;
+                    }
                     break;
                 case 'float':
                     $prop->setValue($config, (float) $value);
@@ -195,9 +212,10 @@ final class Config
 
     public function validate(): void
     {
-        // Pterodactyl menyuntik port server lewat $SERVER_PORT, yang bisa saja
-        // menimpa nilai tidak valid dari file konfigurasi lama.
-        $envPort = (int) (getenv('SERVER_PORT') ?: 0);
+        // Hosting (Pterodactyl/Botkeep/dll) menyuntik port lewat $SERVER_PORT
+        // atau $PORT. Nilai ini dipakai bila port HTTP tidak sah, DAN menjadi
+        // default port proxy saat user tidak menyebut --port sama sekali.
+        $envPort = (int) (getenv('SERVER_PORT') ?: (getenv('PORT') ?: 0));
         if ($envPort >= 1 && $envPort <= 65535
             && ($this->httpPort < 1 || $this->httpPort > 65535)
         ) {

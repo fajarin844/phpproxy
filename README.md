@@ -135,6 +135,40 @@ Setelah mengubah `src/`, jalankan ulang `php tools/build-single.php`.
 
 ---
 
+## Hosting yang memberi port acak (Botkeep, Railway, dsb.)
+
+Bila server menyuntik port lewat environment (`PORT` atau `SERVER_PORT`),
+PHPProxy otomatis memakainya sebagai port proxy HTTP — tidak perlu diatur:
+
+```bash
+php phpproxy.php up --socks-port 0 --status-port 0
+# dengan PORT=32728 -> proxy menempel di 0.0.0.0:32728
+```
+
+Aturan: `--port` > `PHPPROXY_PORT` > `$SERVER_PORT` > `$PORT` > `8080`.
+
+Di Botkeep, port acak itu juga harus dipakai untuk semua layanan lain — jadi
+matikan SOCKS5/dashboard (`--socks-port 0 --status-port 0`) agar tidak bentrok,
+atau set `PHPPROXY_SOCKS_PORT` ke port lain bila ada.
+
+Contoh environment di panel Botkeep:
+
+| Variable | Nilai |
+|---|---|
+| `PHPPROXY_USER` | `budi` |
+| `PHPPROXY_PASS` | password kuat |
+| `PHPPROXY_REQUIRE_AUTH` | `1` |
+
+Start command: `php phpproxy.php up --listen 0.0.0.0 --socks-port 0 --status-port 0`
+
+> HTTP proxy di atas HTTPS publik Botkeep hanya berguna bila klien Anda bisa
+> mengirim request proxy dalam bentuk absolute-form lewat domain itu. Untuk
+> sebagian besar klien (browser, curl `-x https://...`), ini **tidak** berfungsi —
+> proxy HTTP diharapkan berupa koneksi TCP polos. Jadi mode ini cocok untuk
+> pemakaian internal/klien khusus, bukan pengganti proxy biasa.
+
+---
+
 ## Detail teknis
 
 - Proxy HTTP penuh: metode apa pun, `Content-Length` maupun `Transfer-Encoding: chunked`, body streaming, keep-alive + pipelining.
