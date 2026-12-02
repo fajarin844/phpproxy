@@ -9,6 +9,12 @@ final class Config
 {
     public const VERSION = '1.0.0';
 
+    /** Port HTTP default bila tidak ada --port / env. */
+    public const DEFAULT_HTTP_PORT = 8080;
+
+    /** Apakah port HTTP disebut eksplisit lewat CLI/env (bukan default). */
+    private static bool $httpPortExplicit = false;
+
     /** Alamat bind (default semua antarmuka). */
     public string $listenHost = '0.0.0.0';
 
@@ -80,6 +86,7 @@ final class Config
     public static function load(array $options = []): self
     {
         $config = new self();
+        self::$httpPortExplicit = false;
         $created = new \ReflectionClass(self::class);
 
         // Environment variable lebih dulu, lalu opsi CLI menimpanya.
@@ -111,6 +118,21 @@ final class Config
             }
         }
 
+        // Alias ramah-panel: PHPPROXY_PASSWORD diterima sebagai sinonim
+        // PHPPROXY_PASS (banyak orang menulisnya begitu di panel hosting).
+        if (!isset($options['password'])) {
+            $alias = getenv('PHPPROXY_PASSWORD');
+            if (is_string($alias) && $alias !== '') {
+                $options['password'] = $alias;
+            }
+        }
+
+        // Bind ke semua antarmuka bila & dijalankan di hosting/container:
+        // hosting menyuntik port tapi bukan alamat.
+        if (!isset($options['listen']) && (getenv('SERVER_PORT') || getenv('PORT'))) {
+            $options['listen'] = '0.0.0.0';
+        }
+
         // Alias yang tidak memetakan langsung ke nama properti.
         if (array_key_exists('no-banner', $options)) {
             $options['banner'] = self::toBool($options['no-banner']) ? '0' : '1';
@@ -137,12 +159,20 @@ final class Config
             'data' => 'dataDir',
         ];
 
+        // Hosting menyuntik port lewat $SERVER_PORT / $PORT. Dipakai sebagai
+        // default port HTTP HANYA bila user tidak menyebut --port/PHPPROXY_PORT.
+        $envPort = (int) (getenv('SERVER_PORT') ?: (getenv('PORT') ?: 0));
+        if ($envPort >= 1 && $envPort <= 65535 && !isset($options['port'])) {
+            $options['port'] = (string) $envPort;
+        }
+
         foreach ($options as $key => $value) {
             $name = self::camelize($key);
             $name = $aliases[$name] ?? $name;
             if ($value === null || $value === '') {
                 continue;
             }
+            // Catatan: string "0" tetap diproses (mis. --socks-port 0).
             if (!$created->hasProperty($name)) {
                 continue;
             }
@@ -150,9 +180,22 @@ final class Config
             $type = $prop->getType();
             $typeName = $type instanceof \ReflectionNamedType ? $type->getName() : 'string';
 
+            // Port 0 berarti "nonaktifkan listener ini" — set langsung, jangan
+            // sampai nilai kosong/"0" dianggap tidak diisi lalu jatuh ke default.
+            if ($typeName === 'int' && $name !== 'connectTimeout' && (string) $value === '0') {
+                $prop->setValue($config, 0);
+                if ($name === 'httpPort') {
+                    self::$httpPortExplicit = true;
+                }
+                continue;
+            }
+
             switch ($typeName) {
                 case 'int':
                     $prop->setValue($config, (int) $value);
+                    if ($name === 'httpPort') {
+                        self::$httpPortExplicit = true;
+                    }
                     break;
                 case 'float':
                     $prop->setValue($config, (float) $value);
@@ -195,9 +238,10 @@ final class Config
 
     public function validate(): void
     {
-        // Pterodactyl menyuntik port server lewat $SERVER_PORT, yang bisa saja
-        // menimpa nilai tidak valid dari file konfigurasi lama.
-        $envPort = (int) (getenv('SERVER_PORT') ?: 0);
+        // Hosting (Pterodactyl/Botkeep/dll) menyuntik port lewat $SERVER_PORT
+        // atau $PORT. Nilai ini dipakai bila port HTTP tidak sah, DAN menjadi
+        // default port proxy saat user tidak menyebut --port sama sekali.
+        $envPort = (int) (getenv('SERVER_PORT') ?: (getenv('PORT') ?: 0));
         if ($envPort >= 1 && $envPort <= 65535
             && ($this->httpPort < 1 || $this->httpPort > 65535)
         ) {
@@ -262,9 +306,71 @@ final class Config
         return !$this->requireAuth;
     }
 
+    /**
+     * Lokasi state runtime (port + PID) dipakai lintas perintah.
+     *
+     * Bila pemanggil tidak menyebut --data-dir dan $PHPPROXY_DATA_DIR kosong,
+     * pakai direktori kerja (./data) alih-alih ~/.phpproxy. Alasannya: HOME
+     * bisa berbeda antara proses `start` dan shell tempat `status`/`stop`
+     * dijalankan (mis. Windows/PowerShell, container, sudo) sehingga PID tidak
+     * ketemu walau proxy jelas hidup.
+     */
+    public static function stateFile(): string
+    {
+        $dataDir = getenv('PHPPROXY_DATA_DIR');
+        if (!is_string($dataDir) || $dataDir === '') {
+            $cwd = getcwd();
+            $dataDir = is_string($cwd) && $cwd !== '' && is_writable($cwd)
+                ? $cwd . '/data'
+                : Paths::default()->base();
+        }
+
+        return rtrim($dataDir, '/') . '/state.json';
+    }
+
+    /** @return array<string,mixed> */
+    public static function loadStateFile(): array
+    {
+        return self::loadStateFileFor(dirname(self::stateFile()));
+    }
+
+    /** @return array<string,mixed> */
+    public static function loadStateFileFor(string $dataDir): array
+    {
+        $file = rtrim($dataDir, '/') . '/state.json';
+        if (!is_file($file)) {
+            return [];
+        }
+        $data = json_decode((string) @file_get_contents($file), true);
+
+        return is_array($data) ? $data : [];
+    }
+
+    /** PID yang tercatat di state.json pada data dir tertentu, atau 0. */
+    public static function statePidFor(string $dataDir): int
+    {
+        $pid = (int) (self::loadStateFileFor($dataDir)['pid'] ?? 0);
+
+        return $pid > 0 ? $pid : 0;
+    }
+
     public function pidFile(): string
     {
-        return rtrim($this->dataDir, '/') . '/phpproxy.pid';
+        return self::pidFileFor($this->dataDir);
+    }
+
+    public static function pidFileFor(string $dataDir): string
+    {
+        return rtrim($dataDir, '/') . '/phpproxy.pid';
+    }
+
+    /** PID proses yang menulis state terakhir, atau 0. */
+    public static function statePid(): int
+    {
+        $state = self::loadStateFile();
+        $pid = (int) ($state['pid'] ?? 0);
+
+        return $pid > 0 ? $pid : 0;
     }
 
     /**

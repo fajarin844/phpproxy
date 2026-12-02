@@ -54,9 +54,12 @@ final class Cli
                 return $this->commandStop();
 
             case 'restart':
-                $this->commandStop(true);
+                $command = $this->commandStop(true);
+                // commandStop bisa menemukan PID yang PID-nya sudah mati; jangan
+                // menggantung menunggu. Tetap lanjut menyalakan ulang.
+                unset($command);
 
-                return $this->commandUp($rest, 'up');
+                return $this->commandUp($rest, 'start');
 
             case 'status':
                 return $this->commandStatus();
@@ -117,11 +120,24 @@ final class Cli
             return 2;
         }
 
+        // Hanya tolak bila PID yang tercatat memang masih hidup. Bila data dir
+        // eksplisit dipakai bersama beberapa instance (mis. tes), instance baru
+        // boleh jalan selama port-nya berbeda — konflik port akan dilaporkan
+        // oleh listener.
         $existing = $this->readPid();
         if ($existing !== null) {
-            $this->err("PHPProxy sepertinya sudah berjalan (PID {$existing}). Gunakan \"stop\" atau \"restart\".");
+            $state = $this->explicitDataDir() !== null
+                ? Config::loadStateFileFor((string) $this->explicitDataDir())
+                : Config::loadStateFile();
+            $samePorts = (int) ($state['httpPort'] ?? 0) === $config->httpPort
+                && (int) ($state['socksPort'] ?? 0) === $config->socksPort
+                && (int) ($state['statusPort'] ?? 0) === $config->statusPort;
 
-            return 1;
+            if ($this->explicitDataDir() === null || $samePorts) {
+                $this->err("PHPProxy sepertinya sudah berjalan (PID {$existing}). Gunakan \"stop\" atau \"restart\".");
+
+                return 1;
+            }
         }
 
         if ($needsDaemon && !$this->canDaemonize()) {
@@ -182,7 +198,20 @@ final class Cli
         }
 
         if ($pid > 0) {
-            $this->out('PHPProxy dijalankan di latar belakang (PID ' . $pid . ')');
+            // Tunggu anak menulis state.json, lalu laporkan PID sebenarnya
+            // (fork kedua membuat PID akhir berbeda dari PID pertama).
+            $realPid = 0;
+            $deadline = microtime(true) + 5.0;
+            while (microtime(true) < $deadline) {
+                usleep(100000);
+                $candidate = Config::statePid();
+                if ($candidate > 0 && $candidate !== $pid) {
+                    $realPid = $candidate;
+                    break;
+                }
+            }
+
+            $this->out('PHPProxy dijalankan di latar belakang (PID ' . ($realPid > 0 ? $realPid : $pid) . ')');
             $this->out($this->hintText($config));
 
             return 0;
@@ -295,7 +324,7 @@ final class Cli
             return 1;
         }
 
-        $state = Config::loadRuntimeState();
+        $state = Config::loadStateFile();
         $httpPort = (int) ($state['httpPort'] ?? $config->httpPort);
         $socksPort = (int) ($state['socksPort'] ?? $config->socksPort);
         $this->out("Status : BERJALAN (PID {$pid})");
@@ -541,22 +570,89 @@ final class Cli
         return array_map('intval', $this->parseList($value));
     }
 
+    /**
+     * Cari PID proses yang sedang berjalan.
+     *
+     * Urutan: state.json (ditulis proses yang benar-benar hidup) → file PID
+     * di beberapa kandidat direktori data. Ini penting karena HOME/cwd bisa
+     * berbeda antara `start` dan `status`/`stop`.
+     */
     private function readPid(): ?int
     {
-        $config = Config::load();
-        $file = $config->pidFile();
-        if (!is_file($file)) {
-            return null;
+        // Data dir eksplisit (--data-dir / PHPPROXY_DATA_DIR) hanya boleh
+        // memeriksa state di dir itu sendiri, supaya beberapa instance dengan
+        // port berbeda tidak saling mengunci.
+        $explicit = $this->explicitDataDir();
+        $statePid = $explicit !== null
+            ? Config::statePidFor($explicit)
+            : Config::statePid();
+        if ($statePid > 0 && $this->pidAlive($statePid)) {
+            return $statePid;
         }
-        $raw = trim((string) @file_get_contents($file));
 
-        return preg_match('/^\d+$/', $raw) ? (int) $raw : null;
+        foreach ($this->pidCandidates() as $file) {
+            if (!is_file($file)) {
+                continue;
+            }
+            $raw = trim((string) @file_get_contents($file));
+            if (preg_match('/^\d+$/', $raw) && $this->pidAlive((int) $raw)) {
+                return (int) $raw;
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<string> */
+    /** Data dir yang disebut eksplisit lewat CLI atau env (null bila default). */
+    private function explicitDataDir(): ?string
+    {
+        $env = getenv('PHPPROXY_DATA_DIR');
+        if (is_string($env) && $env !== '') {
+            return $env;
+        }
+        $options = $this->parseOptions(array_slice($_SERVER['argv'] ?? [], 2));
+        $dir = $options['data-dir'] ?? null;
+
+        return is_string($dir) && $dir !== '' ? $dir : null;
+    }
+
+    /** @return list<string> */
+    private function pidCandidates(): array
+    {
+        $explicit = $this->explicitDataDir();
+        if ($explicit !== null) {
+            return [Config::pidFileFor($explicit), dirname($explicit) . '/phpproxy.pid'];
+        }
+
+        $dirs = [];
+        $env = getenv('PHPPROXY_DATA_DIR');
+        if (is_string($env) && $env !== '') {
+            $dirs[] = $env;
+        }
+        $cwd = getcwd();
+        if (is_string($cwd) && $cwd !== '') {
+            $dirs[] = $cwd . '/data';
+        }
+        $home = getenv('HOME');
+        if (is_string($home) && $home !== '') {
+            $dirs[] = $home . '/.phpproxy';
+        }
+        $files = [];
+        foreach (array_unique(array_filter($dirs)) as $dir) {
+            $files[] = Config::pidFileFor($dir);
+        }
+
+        return array_values(array_unique($files));
     }
 
     private function removePidFile(): void
     {
-        $config = Config::load();
-        @unlink($config->pidFile());
+        foreach ($this->pidCandidates() as $file) {
+            @unlink($file);
+        }
+        $state = Config::stateFile();
+        @unlink($state);
     }
 
     private function pidAlive(int $pid): bool

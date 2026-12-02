@@ -2,6 +2,22 @@
 
 **Proxy HTTP + SOCKS5 dalam satu file PHP.** Tanpa Composer, tanpa instalasi, tanpa dependensi.
 
+## ⚠️ Butuh CLI, bukan web server
+
+PHPProxy **harus dijalankan dari terminal/SSH** (PHP CLI):
+
+```bash
+php phpproxy.php up      # benar
+```
+
+Kalau file ini dibuka lewat Apache/Nginx/FPM/frankenphp (`https://situs-anda/phpproxy.php`),
+proxy **tidak akan jalan** — web server hanya memproses satu request lalu selesai,
+sedangkan proxy harus menahan koneksi terus-menerus. Akses seperti itu akan
+menampilkan pesan yang menjelaskan hal ini.
+
+Butuh: **akses shell/SSH ke server** (atau VPS, atau komputer sendiri). Panel web
+saja tidak cukup.
+
 ## Pakai (3 langkah)
 
 1. Punya **PHP 8.0+** (`php -v`). Windows: unduh zip di <https://windows.php.net/download/>, ekstrak ke `C:\php`, tambahkan ke PATH.
@@ -34,8 +50,9 @@ curl -x socks5h://127.0.0.1:1080 https://api.github.com/
 ```bash
 php phpproxy.php up        # jalankan (foreground, Ctrl+C untuk berhenti)
 php phpproxy.php start     # jalankan di latar belakang
-php phpproxy.php status    # cek status + port
+php phpproxy.php status    # cek status + port aktif
 php phpproxy.php stop      # hentikan
+php phpproxy.php restart   # hentikan lalu jalankan lagi (latar belakang)
 ```
 
 Butuh proxy dari perangkat lain (HP, TV, laptop lain)? Cukup satu tambahan:
@@ -115,6 +132,80 @@ public/, start.sh   ← opsional, khusus Pterodactyl (tidak perlu untuk pemakaia
 ```
 
 Setelah mengubah `src/`, jalankan ulang `php tools/build-single.php`.
+
+---
+
+## Deploy di Botkeep (workload `php-site` / FrankenPHP)
+
+Botkeep memberi **satu** port acak (mis. `61422`) dan runtime `php-site`
+menjalankan FrankenPHP yang melayani `public/`. Untuk menjadikan **proxy**
+yang memegang port itu, jangan pakai runtime `php-site` + Caddy — ganti
+Start Command ke `start.sh`:
+
+```
+sh /home/container/start.sh
+```
+
+`start.sh` akan:
+
+1. mencari PHP **CLI** (bukan `frankenphp`; kalau tidak ada, set `PHPPROXY_PHP_BINARY=/path/ke/php`);
+2. memakai `$PORT` / `$SERVER_PORT` yang disuntik Botkeep sebagai port proxy HTTP;
+3. **mematikan SOCKS5** otomatis karena hanya satu port yang terekspos;
+4. tetap menyalakan dashboard di `8081` **lokal** (tidak terekspos, untuk diagnosa via console).
+
+Environment yang perlu diisi di panel:
+
+| Variable | Nilai |
+|---|---|
+| `PHPPROXY_USER` | nama user (mis. `as`) |
+| `PHPPROXY_PASS` **atau** `PHPPROXY_PASSWORD` | acak 32+ karakter |
+| `PHPPROXY_REQUIRE_AUTH` | `1` |
+| `PHPPROXY_ALLOW` | opsional, mis. `*.github.com,api.telegram.org` |
+| `PHPPROXY_DENY_PORT` | `25,465,587` (cegah spam) |
+
+Setelah restart, cek dari dalam console:
+
+```bash
+php phpproxy.php status
+curl -x http://127.0.0.1:$PORT -o /dev/null -w '%{http_code}\n' https://api.github.com/
+```
+
+> **Batas jujur:** proxy HTTP butuh koneksi TCP **polos**. Bila port Botkeep
+> hanya meneruskan HTTP/TLS lewat edge mereka, klien `curl -x` biasa mungkin
+> tetap gagal. Uji dengan `curl -x http://nodeXX.botkeep.cloud:PORT ...` dulu
+> sebelum menganggapnya jalan.
+
+## Hosting yang memberi port acak (Botkeep, Railway, dsb.)
+
+Bila server menyuntik port lewat environment (`PORT` atau `SERVER_PORT`),
+PHPProxy otomatis memakainya sebagai port proxy HTTP — tidak perlu diatur:
+
+```bash
+php phpproxy.php up --socks-port 0 --status-port 0
+# dengan PORT=32728 -> proxy menempel di 0.0.0.0:32728
+```
+
+Aturan: `--port` > `PHPPROXY_PORT` > `$SERVER_PORT` > `$PORT` > `8080`.
+
+Di Botkeep, port acak itu juga harus dipakai untuk semua layanan lain — jadi
+matikan SOCKS5/dashboard (`--socks-port 0 --status-port 0`) agar tidak bentrok,
+atau set `PHPPROXY_SOCKS_PORT` ke port lain bila ada.
+
+Contoh environment di panel Botkeep:
+
+| Variable | Nilai |
+|---|---|
+| `PHPPROXY_USER` | `budi` |
+| `PHPPROXY_PASS` | password kuat |
+| `PHPPROXY_REQUIRE_AUTH` | `1` |
+
+Start command: `php phpproxy.php up --listen 0.0.0.0 --socks-port 0 --status-port 0`
+
+> HTTP proxy di atas HTTPS publik Botkeep hanya berguna bila klien Anda bisa
+> mengirim request proxy dalam bentuk absolute-form lewat domain itu. Untuk
+> sebagian besar klien (browser, curl `-x https://...`), ini **tidak** berfungsi —
+> proxy HTTP diharapkan berupa koneksi TCP polos. Jadi mode ini cocok untuk
+> pemakaian internal/klien khusus, bukan pengganti proxy biasa.
 
 ---
 
