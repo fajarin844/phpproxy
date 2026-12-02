@@ -295,12 +295,19 @@ final class Cli
             return 1;
         }
 
-        $this->out("Status : BERJALAN (PID {$pid})");
-
         $state = Config::loadRuntimeState();
+        $httpPort = (int) ($state['httpPort'] ?? $config->httpPort);
+        $socksPort = (int) ($state['socksPort'] ?? $config->socksPort);
+        $this->out("Status : BERJALAN (PID {$pid})");
+        $this->out(sprintf(
+            'Listen : HTTP %s | SOCKS5 %s',
+            $httpPort > 0 ? '0.0.0.0:' . $httpPort : 'nonaktif',
+            $socksPort > 0 ? '0.0.0.0:' . $socksPort : 'nonaktif'
+        ));
+
         $statusPort = (int) ($state['statusPort'] ?? $config->statusPort);
         if ($statusPort <= 0) {
-            $this->out("Status : BERJALAN (PID {$pid}) — dashboard nonaktif");
+            $this->out('Dashboard : nonaktif (--status-port 0)');
 
             return 0;
         }

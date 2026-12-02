@@ -230,6 +230,7 @@ if [ "$STATUS_PORT" -gt 0 ]; then
     if curl -s -m 5 "http://127.0.0.1:$STATUS_PORT/status" | grep -q 'PHPProxy'; then ok "/status (JSON)"; else bad "/status"; fi
     if curl -s -m 5 "http://127.0.0.1:$STATUS_PORT/" | grep -q 'PHPProxy'; then ok "/ (HTML dashboard)"; else bad "/ dashboard"; fi
     if curl -s -m 5 "http://127.0.0.1:$STATUS_PORT/metrics" | grep -q 'phpproxy_up 1'; then ok "/metrics (Prometheus)"; else bad "/metrics"; fi
+    if curl -s -m 8 "http://127.0.0.1:$STATUS_PORT/diag" | grep -q '"checks"'; then ok "/diag (diagnostik proxy)"; else bad "/diag"; fi
 fi
 
 # ---------------------------------------------------------------------------

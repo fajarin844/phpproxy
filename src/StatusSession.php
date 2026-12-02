@@ -71,6 +71,10 @@ final class StatusSession extends Session
                 $this->respond(200, 'text/plain; version=0.0.4', $this->prometheus(), [], $method === 'HEAD');
                 break;
 
+            case '/diag':
+                $this->respond(200, 'application/json', $this->diag(), [], $method === 'HEAD');
+                break;
+
             case '/ca.pem':
                 $ca = $this->server->ca();
                 if ($ca === null || !$ca->exists()) {
@@ -221,6 +225,55 @@ final class StatusSession extends Session
         return (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
+    /**
+     * Diagnostik: apakah semua yang dibutuhkan proxy benar-benar siap?
+     * Berguna saat "dashboard hidup tapi proxy tidak bisa diakses".
+     */
+    public function diag(): string
+    {
+        $config = $this->server->config();
+        $checks = [];
+        $add = static function (string $name, bool $ok, string $detail) use (&$checks): void {
+            $checks[] = ['check' => $name, 'ok' => $ok, 'detail' => $detail];
+        };
+
+        $add('PHP >= 8.0', PHP_VERSION_ID >= 80000, PHP_VERSION . ' · ' . PHP_SAPI);
+        foreach (['stream_socket_server', 'stream_socket_client', 'stream_select'] as $fn) {
+            $add($fn, function_exists($fn), function_exists($fn) ? 'tersedia' : 'TIDAK ADA');
+        }
+        $add('openssl (MITM)', extension_loaded('openssl'), extension_loaded('openssl') ? 'tersedia' : 'tidak ada');
+        $add('pcntl (daemon)', function_exists('pcntl_fork'), function_exists('pcntl_fork') ? 'tersedia' : 'tidak ada — pakai "up" foreground');
+        $add('Data dir writable', is_dir($config->dataDir) && is_writable($config->dataDir), $config->dataDir);
+
+        $probe = static function (int $port): string {
+            if ($port <= 0) {
+                return 'nonaktif';
+            }
+            $errno = 0;
+            $errstr = '';
+            $conn = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $errstr, 1.0);
+            if ($conn === false) {
+                return 'TERTUTUP (' . ($errstr !== '' ? $errstr : 'connection refused') . ')';
+            }
+            fclose($conn);
+
+            return 'TERBUKA';
+        };
+        $add('Port HTTP ' . $config->httpPort, $config->httpPort > 0 && $probe($config->httpPort) === 'TERBUKA', $probe($config->httpPort));
+        $add('Port SOCKS5 ' . $config->socksPort, $config->socksPort > 0 && $probe($config->socksPort) === 'TERBUKA', $probe($config->socksPort));
+
+        $ok = !in_array(false, array_column($checks, 'ok'), true);
+
+        return (string) json_encode([
+            'ok' => $ok,
+            'php' => PHP_VERSION,
+            'sapi' => PHP_SAPI,
+            'dataDir' => $config->dataDir,
+            'listen' => $config->listenHost,
+            'checks' => $checks,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    }
+
     public function prometheus(): string
     {
         $m = $this->server->metrics->snapshot();
@@ -361,6 +414,7 @@ a{color:var(--accent);text-decoration:none}
             . '<div class="kv"><span>JSON status</span><a href="/status">/status</a></div>'
             . '<div class="kv"><span>Health check</span><a href="/health">/health</a></div>'
             . '<div class="kv"><span>Metrik Prometheus</span><a href="/metrics">/metrics</a></div>'
+            . '<div class="kv"><span>Diagnostik</span><a href="/diag">/diag</a></div>'
             . '<div class="kv"><span>Sertifikat CA (MITM)</span><a href="/ca.pem">/ca.pem</a></div>'
             . '</section>'
             . '</main><footer>PHPProxy · proxy HTTP + SOCKS5 dalam PHP murni · halaman diperbarui otomatis tiap 5 detik</footer>'
