@@ -198,7 +198,6 @@ final class ProxyServer
         }
 
         $this->writePidFile();
-        $config->saveRuntimeState();
         $this->installSignals();
 
         $this->logger->info(sprintf(
@@ -422,20 +421,51 @@ final class ProxyServer
 
     private function writePidFile(): void
     {
-        $file = $this->config->pidFile();
-        $dir = dirname($file);
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0775, true);
+        // Simpan PID di direktori data konfigurasi DAN di lokasi state
+        // (umumnya ./data) supaya `status`/`stop` menemukannya dari direktori
+        // kerja mana pun.
+        $targets = array_unique([
+            $this->config->pidFile(),
+            Config::pidFileFor(dirname(Config::stateFile())),
+        ]);
+
+        foreach ($targets as $file) {
+            $dir = dirname($file);
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0775, true);
+            }
+            @file_put_contents($file, (string) getmypid());
         }
-        @file_put_contents($file, (string) getmypid());
+        $this->config->saveRuntimeState();
+
+        // state.json cadangan di lokasi state, bila berbeda.
+        $stateFile = Config::stateFile();
+        $primary = rtrim($this->config->dataDir, '/') . '/state.json';
+        if ($stateFile !== $primary) {
+            $dir = dirname($stateFile);
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0775, true);
+            }
+            @copy($primary, $stateFile);
+        }
     }
 
     private function removePidFile(): void
     {
-        $file = $this->config->pidFile();
-        if (is_file($file) && (int) @file_get_contents($file) === getmypid()) {
-            @unlink($file);
-            @unlink(rtrim($this->config->dataDir, '/') . '/state.json');
+        foreach ([$this->config->pidFile(), Config::pidFileFor(dirname(Config::stateFile()))] as $file) {
+            if (is_file($file) && (int) @file_get_contents($file) === getmypid()) {
+                @unlink($file);
+            }
+        }
+
+        foreach ([rtrim($this->config->dataDir, '/') . '/state.json', Config::stateFile()] as $stateFile) {
+            if (!is_file($stateFile)) {
+                continue;
+            }
+            $data = json_decode((string) @file_get_contents($stateFile), true);
+            if (is_array($data) && (int) ($data['pid'] ?? 0) === getmypid()) {
+                @unlink($stateFile);
+            }
         }
     }
 }

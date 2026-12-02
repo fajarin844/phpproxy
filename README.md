@@ -34,8 +34,9 @@ curl -x socks5h://127.0.0.1:1080 https://api.github.com/
 ```bash
 php phpproxy.php up        # jalankan (foreground, Ctrl+C untuk berhenti)
 php phpproxy.php start     # jalankan di latar belakang
-php phpproxy.php status    # cek status + port
+php phpproxy.php status    # cek status + port aktif
 php phpproxy.php stop      # hentikan
+php phpproxy.php restart   # hentikan lalu jalankan lagi (latar belakang)
 ```
 
 Butuh proxy dari perangkat lain (HP, TV, laptop lain)? Cukup satu tambahan:

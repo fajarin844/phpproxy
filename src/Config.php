@@ -262,9 +262,71 @@ final class Config
         return !$this->requireAuth;
     }
 
+    /**
+     * Lokasi state runtime (port + PID) dipakai lintas perintah.
+     *
+     * Bila pemanggil tidak menyebut --data-dir dan $PHPPROXY_DATA_DIR kosong,
+     * pakai direktori kerja (./data) alih-alih ~/.phpproxy. Alasannya: HOME
+     * bisa berbeda antara proses `start` dan shell tempat `status`/`stop`
+     * dijalankan (mis. Windows/PowerShell, container, sudo) sehingga PID tidak
+     * ketemu walau proxy jelas hidup.
+     */
+    public static function stateFile(): string
+    {
+        $dataDir = getenv('PHPPROXY_DATA_DIR');
+        if (!is_string($dataDir) || $dataDir === '') {
+            $cwd = getcwd();
+            $dataDir = is_string($cwd) && $cwd !== '' && is_writable($cwd)
+                ? $cwd . '/data'
+                : Paths::default()->base();
+        }
+
+        return rtrim($dataDir, '/') . '/state.json';
+    }
+
+    /** @return array<string,mixed> */
+    public static function loadStateFile(): array
+    {
+        return self::loadStateFileFor(dirname(self::stateFile()));
+    }
+
+    /** @return array<string,mixed> */
+    public static function loadStateFileFor(string $dataDir): array
+    {
+        $file = rtrim($dataDir, '/') . '/state.json';
+        if (!is_file($file)) {
+            return [];
+        }
+        $data = json_decode((string) @file_get_contents($file), true);
+
+        return is_array($data) ? $data : [];
+    }
+
+    /** PID yang tercatat di state.json pada data dir tertentu, atau 0. */
+    public static function statePidFor(string $dataDir): int
+    {
+        $pid = (int) (self::loadStateFileFor($dataDir)['pid'] ?? 0);
+
+        return $pid > 0 ? $pid : 0;
+    }
+
     public function pidFile(): string
     {
-        return rtrim($this->dataDir, '/') . '/phpproxy.pid';
+        return self::pidFileFor($this->dataDir);
+    }
+
+    public static function pidFileFor(string $dataDir): string
+    {
+        return rtrim($dataDir, '/') . '/phpproxy.pid';
+    }
+
+    /** PID proses yang menulis state terakhir, atau 0. */
+    public static function statePid(): int
+    {
+        $state = self::loadStateFile();
+        $pid = (int) ($state['pid'] ?? 0);
+
+        return $pid > 0 ? $pid : 0;
     }
 
     /**
