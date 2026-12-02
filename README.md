@@ -258,7 +258,7 @@ diadaptasi. Tiga hal yang perlu dipahami:
 ### Repo ini sekarang menyertakan
 
 ```
-public/index.php   dashboard web + /status /health /metrics /ca.pem
+public/index.php   dashboard web + /status /health /metrics /diag /ca.pem
 public/.htaccess   routing Apache
 start.sh           startup script untuk Pterodactyl (3 mode)
 ```
@@ -331,7 +331,20 @@ Jadi di panel Anda perlu **tiga** allocation: 8080, 1080, dan 8081.
 Dashboard selalu memakai `PHPPROXY_WEB_PORT`; bila angka itu sama dengan
 `$SERVER_PORT`, `start.sh` otomatis memakai `port + 1`.
 
-Dashboard menyediakan tombol endpoint `POST /run` untuk menyalakan proxy dari web.
+Dashboard menyediakan tombol endpoint `POST /run` untuk menyalakan proxy dari web,
+serta **`GET /diag`** yang melaporkan otomatis kenapa proxy belum jalan:
+
+```json
+{
+  "ok": true, "running": false, "php": "8.5.12", "sapi": "frankenphp",
+  "checks": [
+    {"check": "stream_socket_server", "ok": true,  "detail": "tersedia"},
+    {"check": "pcntl (daemon)",       "ok": false, "detail": "tidak ada — mode start tidak bisa daemon"},
+    {"check": "Binary PHP (/run)",    "ok": false, "detail": "/usr/local/bin/frankenphp ← bukan CLI php; set PHPPROXY_PHP_BINARY"},
+    {"check": "Port HTTP 8080",       "ok": false, "detail": "TERTUTUP (Connection refused)"}
+  ]
+}
+```
 Aktifkan token agar aman:
 
 ```bash

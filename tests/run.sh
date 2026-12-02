@@ -245,6 +245,7 @@ if curl -s -m 5 "http://127.0.0.1:$WEB_PORT/health" | grep -q '"ok"'; then ok "w
 if curl -s -m 5 "http://127.0.0.1:$WEB_PORT/status" | grep -q 'PHPProxy'; then ok "web /status"; else bad "web /status"; fi
 CODE=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/run")
 if [ "$CODE" = "403" ]; then ok "web /run menolak GET tanpa token (403)"; else bad "web /run guard ($CODE)"; fi
+if curl -s -m 8 "http://127.0.0.1:$WEB_PORT/diag" | grep -q '"checks"'; then ok "web /diag (diagnostik)"; else bad "web /diag"; fi
 
 kill "$WEB_PID" 2>/dev/null; WEB_PID=""
 
