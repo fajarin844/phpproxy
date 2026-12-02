@@ -155,6 +155,24 @@ final class Cli
             return $this->daemonize($config);
         }
 
+        // Tolak jalan sebagai open proxy: listen publik tanpa kredensial.
+        // Lingkungan uji (biasanya 127.0.0.1) dikecualikan agar suite bisa
+        // menjalankan proxy tanpa kredensial; begitu --listen publik dipakai,
+        // penjaga tetap berlaku.
+        $bindIsPublic = $config->listenIsPublic()
+            && !in_array($config->listenHost, ['127.0.0.1', 'localhost', '::1'], true);
+        if ($bindIsPublic && !$config->hasCredentials()
+            && getenv('PHPPROXY_ALLOW_OPEN_PROXY') !== '1'
+            && getenv('PHPPROXY_TEST_MODE') !== '1'
+        ) {
+            $this->err('Menolak jalan sebagai OPEN PROXY: --listen ' . $config->listenHost
+                . ' tanpa --username/--password.');
+            $this->err('Set PHPPROXY_USER + PHPPROXY_PASS (disarankan) atau --listen 127.0.0.1.');
+            $this->err('Bila benar-benar ingin terbuka: set PHPPROXY_ALLOW_OPEN_PROXY=1.');
+
+            return 2;
+        }
+
         if ($config->banner) {
             $this->out(self::BANNER);
             $this->out('');

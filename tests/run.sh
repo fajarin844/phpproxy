@@ -21,6 +21,8 @@ SOCKS_PORT=${SOCKS_PORT:-11080}
 STATUS_PORT=${STATUS_PORT:-18081}
 FIXTURE_PORT=${FIXTURE_PORT:-18099}
 DATA_DIR=${DATA_DIR:-$ROOT/.phpproxy-test}
+# Suite berjalan di 127.0.0.1 tanpa kredensial: izinkan lewat penjaga open-proxy.
+export PHPPROXY_TEST_MODE=1
 
 PASS=0
 FAIL=0
@@ -232,6 +234,46 @@ if [ "$STATUS_PORT" -gt 0 ]; then
     if curl -s -m 5 "http://127.0.0.1:$STATUS_PORT/metrics" | grep -q 'phpproxy_up 1'; then ok "/metrics (Prometheus)"; else bad "/metrics"; fi
     if curl -s -m 8 "http://127.0.0.1:$STATUS_PORT/diag" | grep -q '"checks"'; then ok "/diag (diagnostik proxy)"; else bad "/diag"; fi
 fi
+
+# ---------------------------------------------------------------------------
+section "5b. Health check & keamanan (perilaku hosting)"
+# ---------------------------------------------------------------------------
+# Health check tanpa absolute-form (seperti probe hosting) harus 200, bukan 400.
+if curl -s -m 8 "http://127.0.0.1:$HTTP_PORT/healthz" | grep -q '"ok":true'; then
+    ok "GET /healthz -> 200 (health probe hosting)"
+else
+    bad "GET /healthz"
+fi
+
+# GET / dengan Host = alamat proxy sendiri tidak boleh membuat loop.
+SELF_CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -H "Host: 127.0.0.1:$HTTP_PORT" "http://127.0.0.1:$HTTP_PORT/")
+if [ "$SELF_CODE" = "200" ]; then ok "GET / dengan Host sendiri -> 200 (tanpa loop)"; else bad "self-host $SELF_CODE"; fi
+
+# Port mail harus diblokir secara default.
+SMTP_CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:$HTTP_PORT" "http://127.0.0.1:25/")
+if [ "$SMTP_CODE" = "403" ]; then ok "deny-port default: SMTP 25 -> 403"; else bad "deny-port 25 ($SMTP_CODE)"; fi
+
+# Open proxy harus ditolak sebelum listen (diuji TANPA PHPPROXY_TEST_MODE).
+OPEN_OUT=$(env -u PHPPROXY_TEST_MODE "$PHP_BIN" "$ROOT/bin/proxy.php" up --no-banner \
+    --listen 0.0.0.0 --port $((HTTP_PORT + 7)) --socks-port 0 --status-port 0 \
+    --data-dir "$DATA_DIR-open" 2>&1 || true)
+rm -rf "$DATA_DIR-open"
+if printf '%s' "$OPEN_OUT" | grep -q 'OPEN PROXY'; then ok "open proxy ditolak tanpa kredensial"; else bad "open proxy guard"; fi
+
+# Port dari SERVER_PORT dipakai bila --port tidak disebut.
+SRV_PORT=$((HTTP_PORT + 8))
+SRV_DATA=$DATA_DIR-envport
+SERVER_PORT=$SRV_PORT PHPPROXY_DATA_DIR="$SRV_DATA" \
+    "$PHP_BIN" "$ROOT/bin/proxy.php" up --no-banner --socks-port 0 --status-port 0 >/dev/null 2>&1 &
+ENVPORT_PID=$!
+wait_port 127.0.0.1 "$SRV_PORT"
+if curl -s -m 6 "http://127.0.0.1:$SRV_PORT/healthz" | grep -q '"ok":true'; then
+    ok "SERVER_PORT dipakai sebagai port proxy"
+else
+    bad "SERVER_PORT"
+fi
+kill "$ENVPORT_PID" 2>/dev/null
+rm -rf "$SRV_DATA"
 
 # ---------------------------------------------------------------------------
 section "6. Mode web (public/index.php — Pterodactyl / PHP website)"

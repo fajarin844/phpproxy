@@ -74,8 +74,12 @@ final class Config
     /** Whitelist host (dipisah koma); kosong = semua diizinkan. */
     public string $allow = '';
 
-    /** Daftar port yang diblokir (dipisah koma). */
-    public string $denyPort = '';
+    /**
+     * Daftar port yang diblokir (dipisah koma). Default memblokir port
+     * mail agar proxy tidak bisa dipakai mengirim spam (syarat ToS hosting).
+     * Set --deny-port '' untuk mengosongkan bila memang perlu.
+     */
+    public string $denyPort = '25,465,587';
 
     /** Jalankan di background (daemon). */
     public bool $daemon = false;
@@ -238,6 +242,14 @@ final class Config
 
     public function validate(): void
     {
+        // Bila kredensial diisi dan listener terbuka ke jaringan, wajibkan auth.
+        // Tanpa ini proxy publik tetap menerima klien anonim.
+        if ($this->hasCredentials() && $this->listenIsPublic()
+            && getenv('PHPPROXY_ALLOW_NO_AUTH') !== '1'
+        ) {
+            $this->requireAuth = true;
+        }
+
         // Hosting (Pterodactyl/Botkeep/dll) menyuntik port lewat $SERVER_PORT
         // atau $PORT. Nilai ini dipakai bila port HTTP tidak sah, DAN menjadi
         // default port proxy saat user tidak menyebut --port sama sekali.
@@ -295,10 +307,30 @@ final class Config
         return $this->username . ':' . $this->password;
     }
 
-    /** Apakah auth diaktifkan (username terisi). */
+    /**
+     * Apakah auth diaktifkan (username terisi).
+     *
+     * Keamanan: bila listen bukan loopback dan tidak ada kredensial sama
+     * sekali, proxy akan jadi open proxy. Dalam kasus itu auth dianggap
+     * aktif dan koneksi ditolak sampai kredensial diisi.
+     */
     public function authEnabled(): bool
     {
-        return $this->requireAuth || $this->username !== '';
+        return $this->requireAuth || $this->username !== '' || $this->listenIsPublic();
+    }
+
+    /** Apakah listener terbuka ke jaringan (bukan hanya 127.0.0.1/::1). */
+    public function listenIsPublic(): bool
+    {
+        $host = strtolower(trim($this->listenHost));
+
+        return !in_array($host, ['127.0.0.1', 'localhost', '::1', '[::1]'], true);
+    }
+
+    /** Kredensial ada? */
+    public function hasCredentials(): bool
+    {
+        return $this->username !== '' && $this->password !== '';
     }
 
     public function allowNoAuth(): bool
