@@ -1273,6 +1273,21 @@ final class Config
             }
         }
 
+        // Alias ramah-panel: PHPPROXY_PASSWORD diterima sebagai sinonim
+        // PHPPROXY_PASS (banyak orang menulisnya begitu di panel hosting).
+        if (!isset($options['password'])) {
+            $alias = getenv('PHPPROXY_PASSWORD');
+            if (is_string($alias) && $alias !== '') {
+                $options['password'] = $alias;
+            }
+        }
+
+        // Bind ke semua antarmuka bila & dijalankan di hosting/container:
+        // hosting menyuntik port tapi bukan alamat.
+        if (!isset($options['listen']) && (getenv('SERVER_PORT') || getenv('PORT'))) {
+            $options['listen'] = '0.0.0.0';
+        }
+
         // Alias yang tidak memetakan langsung ke nama properti.
         if (array_key_exists('no-banner', $options)) {
             $options['banner'] = self::toBool($options['no-banner']) ? '0' : '1';
@@ -1312,12 +1327,23 @@ final class Config
             if ($value === null || $value === '') {
                 continue;
             }
+            // Catatan: string "0" tetap diproses (mis. --socks-port 0).
             if (!$created->hasProperty($name)) {
                 continue;
             }
             $prop = $created->getProperty($name);
             $type = $prop->getType();
             $typeName = $type instanceof \ReflectionNamedType ? $type->getName() : 'string';
+
+            // Port 0 berarti "nonaktifkan listener ini" — set langsung, jangan
+            // sampai nilai kosong/"0" dianggap tidak diisi lalu jatuh ke default.
+            if ($typeName === 'int' && $name !== 'connectTimeout' && (string) $value === '0') {
+                $prop->setValue($config, 0);
+                if ($name === 'httpPort') {
+                    self::$httpPortExplicit = true;
+                }
+                continue;
+            }
 
             switch ($typeName) {
                 case 'int':

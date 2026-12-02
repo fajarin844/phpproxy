@@ -15,3 +15,9 @@ composer.lock
 .DS_Store
 Thumbs.db
 .phpproxy-test/
+
+# PHP CLI lokal untuk pengujian (tools/php-runtime)
+tools/php-runtime/
+
+# Runtime uji / data lokal
+data/

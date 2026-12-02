@@ -135,6 +135,46 @@ Setelah mengubah `src/`, jalankan ulang `php tools/build-single.php`.
 
 ---
 
+## Deploy di Botkeep (workload `php-site` / FrankenPHP)
+
+Botkeep memberi **satu** port acak (mis. `61422`) dan runtime `php-site`
+menjalankan FrankenPHP yang melayani `public/`. Untuk menjadikan **proxy**
+yang memegang port itu, jangan pakai runtime `php-site` + Caddy — ganti
+Start Command ke `start.sh`:
+
+```
+sh /home/container/start.sh
+```
+
+`start.sh` akan:
+
+1. mencari PHP **CLI** (bukan `frankenphp`; kalau tidak ada, set `PHPPROXY_PHP_BINARY=/path/ke/php`);
+2. memakai `$PORT` / `$SERVER_PORT` yang disuntik Botkeep sebagai port proxy HTTP;
+3. **mematikan SOCKS5** otomatis karena hanya satu port yang terekspos;
+4. tetap menyalakan dashboard di `8081` **lokal** (tidak terekspos, untuk diagnosa via console).
+
+Environment yang perlu diisi di panel:
+
+| Variable | Nilai |
+|---|---|
+| `PHPPROXY_USER` | nama user (mis. `as`) |
+| `PHPPROXY_PASS` **atau** `PHPPROXY_PASSWORD` | acak 32+ karakter |
+| `PHPPROXY_REQUIRE_AUTH` | `1` |
+| `PHPPROXY_ALLOW` | opsional, mis. `*.github.com,api.telegram.org` |
+| `PHPPROXY_DENY_PORT` | `25,465,587` (cegah spam) |
+
+Setelah restart, cek dari dalam console:
+
+```bash
+php phpproxy.php status
+curl -x http://127.0.0.1:$PORT -o /dev/null -w '%{http_code}\n' https://api.github.com/
+```
+
+> **Batas jujur:** proxy HTTP butuh koneksi TCP **polos**. Bila port Botkeep
+> hanya meneruskan HTTP/TLS lewat edge mereka, klien `curl -x` biasa mungkin
+> tetap gagal. Uji dengan `curl -x http://nodeXX.botkeep.cloud:PORT ...` dulu
+> sebelum menganggapnya jalan.
+
 ## Hosting yang memberi port acak (Botkeep, Railway, dsb.)
 
 Bila server menyuntik port lewat environment (`PORT` atau `SERVER_PORT`),
