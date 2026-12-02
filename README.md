@@ -2,6 +2,22 @@
 
 **Proxy HTTP + SOCKS5 dalam satu file PHP.** Tanpa Composer, tanpa instalasi, tanpa dependensi.
 
+## ⚠️ Butuh CLI, bukan web server
+
+PHPProxy **harus dijalankan dari terminal/SSH** (PHP CLI):
+
+```bash
+php phpproxy.php up      # benar
+```
+
+Kalau file ini dibuka lewat Apache/Nginx/FPM/frankenphp (`https://situs-anda/phpproxy.php`),
+proxy **tidak akan jalan** — web server hanya memproses satu request lalu selesai,
+sedangkan proxy harus menahan koneksi terus-menerus. Akses seperti itu akan
+menampilkan pesan yang menjelaskan hal ini.
+
+Butuh: **akses shell/SSH ke server** (atau VPS, atau komputer sendiri). Panel web
+saja tidak cukup.
+
 ## Pakai (3 langkah)
 
 1. Punya **PHP 8.0+** (`php -v`). Windows: unduh zip di <https://windows.php.net/download/>, ekstrak ke `C:\php`, tambahkan ke PATH.

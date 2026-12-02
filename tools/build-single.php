@@ -77,9 +77,23 @@ foreach ($order as $file) {
 $out[] = '// ---------------------------------------------------------------------------';
 $out[] = '// entry point';
 $out[] = '// ---------------------------------------------------------------------------';
+$out[] = '// Dijalankan lewat web server (Apache/FPM/frankenphp)? Proxy TIDAK bisa';
+$out[] = '// jalan di sini — web server hanya memproses request lalu selesai.';
+$out[] = '// Beri petunjuk jelas alih-alih fatal error.';
+$out[] = 'if (PHP_SAPI !== \'cli\') {';
+$out[] = '    http_response_code(200);';
+$out[] = '    header(\'Content-Type: text/plain; charset=utf-8\');';
+$out[] = '    echo "PHPProxy harus dijalankan lewat CLI, bukan lewat web server.\\n\\n";';
+$out[] = '    echo "Di terminal/SSH:\n";';
+$out[] = '    echo "  php phpproxy.php up\\n\\n";';
+$out[] = '    echo "Proxy adalah server TCP yang harus hidup terus; " . PHP_SAPI . " hanya\\n";';
+$out[] = '    echo "menjalankan satu request lalu berhenti.\\n";';
+$out[] = '    exit(0);';
+$out[] = '}';
+$out[] = '';
 $out[] = 'Paths::default();';
 $out[] = '';
-$out[] = 'exit((new Cli())->run($argv));';
+$out[] = 'exit((new Cli())->run($argv ?? []));';
 $out[] = '';
 
 $target = $argv[1] ?? 'phpproxy.php';

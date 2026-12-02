@@ -4774,6 +4774,20 @@ final class Cli
 // ---------------------------------------------------------------------------
 // entry point
 // ---------------------------------------------------------------------------
+// Dijalankan lewat web server (Apache/FPM/frankenphp)? Proxy TIDAK bisa
+// jalan di sini — web server hanya memproses request lalu selesai.
+// Beri petunjuk jelas alih-alih fatal error.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(200);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "PHPProxy harus dijalankan lewat CLI, bukan lewat web server.\n\n";
+    echo "Di terminal/SSH:\n";
+    echo "  php phpproxy.php up\n\n";
+    echo "Proxy adalah server TCP yang harus hidup terus; " . PHP_SAPI . " hanya\n";
+    echo "menjalankan satu request lalu berhenti.\n";
+    exit(0);
+}
+
 Paths::default();
 
-exit((new Cli())->run($argv));
+exit((new Cli())->run($argv ?? []));
