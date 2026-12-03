@@ -1229,8 +1229,12 @@ final class Config
     /** Whitelist host (dipisah koma); kosong = semua diizinkan. */
     public string $allow = '';
 
-    /** Daftar port yang diblokir (dipisah koma). */
-    public string $denyPort = '';
+    /**
+     * Daftar port yang diblokir (dipisah koma). Default memblokir port
+     * mail agar proxy tidak bisa dipakai mengirim spam (syarat ToS hosting).
+     * Set --deny-port '' untuk mengosongkan bila memang perlu.
+     */
+    public string $denyPort = '25,465,587,23,445,139,135';
 
     /** Jalankan di background (daemon). */
     public bool $daemon = false;
@@ -1393,6 +1397,14 @@ final class Config
 
     public function validate(): void
     {
+        // Bila kredensial diisi dan listener terbuka ke jaringan, wajibkan auth.
+        // Tanpa ini proxy publik tetap menerima klien anonim.
+        if ($this->hasCredentials() && $this->listenIsPublic()
+            && getenv('PHPPROXY_ALLOW_NO_AUTH') !== '1'
+        ) {
+            $this->requireAuth = true;
+        }
+
         // Hosting (Pterodactyl/Botkeep/dll) menyuntik port lewat $SERVER_PORT
         // atau $PORT. Nilai ini dipakai bila port HTTP tidak sah, DAN menjadi
         // default port proxy saat user tidak menyebut --port sama sekali.
@@ -1450,10 +1462,30 @@ final class Config
         return $this->username . ':' . $this->password;
     }
 
-    /** Apakah auth diaktifkan (username terisi). */
+    /**
+     * Apakah auth diaktifkan (username terisi).
+     *
+     * Keamanan: bila listen bukan loopback dan tidak ada kredensial sama
+     * sekali, proxy akan jadi open proxy. Dalam kasus itu auth dianggap
+     * aktif dan koneksi ditolak sampai kredensial diisi.
+     */
     public function authEnabled(): bool
     {
-        return $this->requireAuth || $this->username !== '';
+        return $this->requireAuth || $this->username !== '' || $this->listenIsPublic();
+    }
+
+    /** Apakah listener terbuka ke jaringan (bukan hanya 127.0.0.1/::1). */
+    public function listenIsPublic(): bool
+    {
+        $host = strtolower(trim($this->listenHost));
+
+        return !in_array($host, ['127.0.0.1', 'localhost', '::1', '[::1]'], true);
+    }
+
+    /** Kredensial ada? */
+    public function hasCredentials(): bool
+    {
+        return $this->username !== '' && $this->password !== '';
     }
 
     public function allowNoAuth(): bool
@@ -2233,6 +2265,15 @@ final class HttpProxySession extends Session
                 $server->metrics->httpRequests++;
                 $server->metrics->noteMethod($method);
 
+                // Health check hosting sering memanggil GET / atau /healthz
+                // tanpa absolute-form & tanpa Host. Balas 200 supaya workload
+                // tidak ditandai mati (httpReady: false).
+                if ($method !== 'CONNECT' && $this->isLocalHealthRequest($method, $target, $headers)) {
+                    $this->respondHealth($version);
+
+                    return;
+                }
+
                 if (!$this->checkProxyAuth($headers)) {
                     $server->metrics->authFailures++;
                     $this->denyHttp(407, 'Autentikasi proxy diperlukan.', [
@@ -2258,6 +2299,14 @@ final class HttpProxySession extends Session
                     return;
                 }
 
+                // Cegah proxy memanggil dirinya sendiri (loop): health check
+                // hosting sering memakai GET / dengan Host = alamat kita.
+                if ($this->isSelfDestination($dest)) {
+                    $this->respondHealth($version);
+
+                    return;
+                }
+
                 $this->exchange($dest, $method, $version, $headers);
             }
         } catch (ProtocolException $e) {
@@ -2275,6 +2324,78 @@ final class HttpProxySession extends Session
      * @param array<int,array{0:string,1:string}> $headers
      * @return array{scheme:string,host:string,port:int,path:string}|null
      */
+    /**
+     * Apakah ini permintaan health check lokal (bukan permintaan proxy)?
+     * Hanya untuk path kesehatan yang jelas, agar tetap bisa memproksikan
+     * path biasa bila klien memakai origin-form + Host.
+     *
+     * @param array<int,array{0:string,1:string}> $headers
+     */
+    private function isLocalHealthRequest(string $method, string $target, array $headers): bool
+    {
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+        // Request proxy sebenarnya memakai absolute-form.
+        if (preg_match('#^[a-z][a-z0-9+.-]*://#i', $target)) {
+            return false;
+        }
+        $path = strtok($target, '?') ?: '/';
+
+        return in_array($path, ['/healthz', '/health', '/ping', '/livez', '/readyz'], true);
+    }
+
+    /**
+     * Apakah tujuan request ini adalah listener kita sendiri?
+     * Mencegah rekursi tak terbatas pada GET / dengan Host = alamat proxy.
+     *
+     * @param array{scheme?:string,host?:string,port?:int,path?:string} $dest
+     */
+    private function isSelfDestination(array $dest): bool
+    {
+        $host = strtolower((string) ($dest['host'] ?? ''));
+        $port = (int) ($dest['port'] ?? 0);
+        if ($port <= 0) {
+            return false;
+        }
+
+        $config = $this->server->config;
+        $myPorts = array_values(array_filter([
+            $config->httpPort,
+            $config->socksPort,
+            $config->proxyPort,
+            $config->statusPort,
+        ]));
+        if (!in_array($port, $myPorts, true)) {
+            return false;
+        }
+
+        if ($host === 'localhost' || $host === '::1' || $host === '[::1]'
+            || $host === $config->listenHost || $host === '0.0.0.0'
+        ) {
+            return true;
+        }
+
+        // Alamat loopback (127.0.0.0/8).
+        return str_starts_with($host, '127.');
+    }
+
+    private function respondHealth(string $version): void
+    {
+        if (!is_resource($this->client)) {
+            return;
+        }
+        $body = '{"ok":true,"service":"phpproxy"}';
+        $this->writeAll($this->client, "HTTP/1.1 200 OK\r\n"
+            . "Content-Type: application/json\r\n"
+            . 'Content-Length: ' . strlen($body) . "\r\n"
+            . "Connection: close\r\n"
+            . "Cache-Control: no-store\r\n"
+            . "Server: PHPProxy\r\n\r\n"
+            . $body);
+        $this->closeAfter = true;
+    }
+
     private function resolveDestination(string $target, array $headers): ?array
     {
         $hostHeader = Http::headerValue($headers, 'host') ?? '';
@@ -4218,6 +4339,24 @@ final class Cli
             return $this->daemonize($config);
         }
 
+        // Tolak jalan sebagai open proxy: listen publik tanpa kredensial.
+        // Lingkungan uji (biasanya 127.0.0.1) dikecualikan agar suite bisa
+        // menjalankan proxy tanpa kredensial; begitu --listen publik dipakai,
+        // penjaga tetap berlaku.
+        $bindIsPublic = $config->listenIsPublic()
+            && !in_array($config->listenHost, ['127.0.0.1', 'localhost', '::1'], true);
+        if ($bindIsPublic && !$config->hasCredentials()
+            && getenv('PHPPROXY_ALLOW_OPEN_PROXY') !== '1'
+            && getenv('PHPPROXY_TEST_MODE') !== '1'
+        ) {
+            $this->err('Menolak jalan sebagai OPEN PROXY: --listen ' . $config->listenHost
+                . ' tanpa --username/--password.');
+            $this->err('Set PHPPROXY_USER + PHPPROXY_PASS (disarankan) atau --listen 127.0.0.1.');
+            $this->err('Bila benar-benar ingin terbuka: set PHPPROXY_ALLOW_OPEN_PROXY=1.');
+
+            return 2;
+        }
+
         if ($config->banner) {
             $this->out(self::BANNER);
             $this->out('');
@@ -4775,7 +4914,7 @@ final class Cli
         $this->out('  --require-auth        Tolak klien tanpa kredensial');
         $this->out('  --mitm                Aktifkan HTTPS interception (butuh CA)');
         $this->out('  --allow <daftar>      Whitelist host, mis. "*.google.com,github.com"');
-        $this->out('  --deny-port <daftar>  Port yang diblokir, mis. "25,465,587"');
+        $this->out('  --deny-port <daftar>  Port diblokir (default: 25,465,587,23,445,139,135)');
         $this->out('  --upstream <url>      Rantai ke proxy lain: http://user:pass@host:port');
         $this->out('  --data-dir <dir>      Direktori data (default ~/.phpproxy)');
         $this->out('  --log-level <level>   debug|info|warn|error|off (default info)');

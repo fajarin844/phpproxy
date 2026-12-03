@@ -74,7 +74,8 @@ Lalu di perangkat itu isi proxy `IP_KOMPUTER:8080` dengan user/pass di atas. Jan
 | `--require-auth` | mati | Tolak klien tanpa login |
 | `--status-port <n>` | `8081` | Dashboard (`0` = mati) |
 | `--mitm` | mati | Intersepsi HTTPS (butuh `openssl`) |
-| `--allow` / `--deny-port` | semua | Batasi tujuan |
+| `--allow` / `--deny-port` | semua / `25,465,587,23,445,139,135` | Batasi tujuan; port berisiko diblokir default |
+| `--listen 127.0.0.1` | `0.0.0.0` | Bind lokal saja (tidak terekspos) |
 
 Semua opsi juga bisa lewat environment (`PHPPROXY_PORT`, `PHPPROXY_USER`, …) atau `php phpproxy.php help`.
 
@@ -126,6 +127,9 @@ Klik dua kali untuk menyalakan.
 phpproxy.php        ← file tunggal siap pakai (hasil build, jangan diedit)
 src/                ← sumber sebenarnya
 bin/proxy.php       ← entry point versi modular
+main.php            ← launcher untuk panel dengan start command tetap (php main.php)
+public/diag.php     ← diagnosa sekali pakai (menghapus diri sendiri)
+public/fetch.php    ← relay HTTP per-request (bukan proxy), mati tanpa RELAY_TOKEN
 tools/build-single.php  ← gabungkan src/ → phpproxy.php
 tests/run.sh        ← uji otomatis
 public/, start.sh   ← opsional, khusus Pterodactyl (tidak perlu untuk pemakaian biasa)
@@ -135,45 +139,114 @@ Setelah mengubah `src/`, jalankan ulang `php tools/build-single.php`.
 
 ---
 
-## Deploy di Botkeep (workload `php-site` / FrankenPHP)
+## Di hosting mana proxy bisa jalan?
 
-Botkeep memberi **satu** port acak (mis. `61422`) dan runtime `php-site`
-menjalankan FrankenPHP yang melayani `public/`. Untuk menjadikan **proxy**
-yang memegang port itu, jangan pakai runtime `php-site` + Caddy — ganti
-Start Command ke `start.sh`:
+Proxy butuh dua hal dari hosting: **TCP polos** ke satu port, dan **prosesnya milik kita** (bukan web server yang dikelola panel). Tanpa keduanya, tidak ada konfigurasi yang bisa menolong.
+
+| Kelas hosting | Contoh | Start command bebas? | Bisa proxy? |
+|---|---|---|---|
+| Startup bebas | VPS, Docker, `nodejs`/`python`/`java`/`go`/`rust`/`bun`/`lua` runtime | ya | **ya** (image harus punya PHP CLI) |
+| Runtime situs terkelola | Botkeep `php-site`, `php`, `static`, `mysql`, `redis` | **tidak** | **tidak** |
+| Shared hosting / cPanel | — | tidak (FPM/Apache) | **tidak** |
+
+Untuk kelas "startup bebas" yang tidak punya PHP CLI (mis. runtime Node.js di panel), tetap tidak bisa — proxy harus dijalankan oleh **PHP**, jadi image-nya wajib memuat PHP CLI (`php -v` berhasil).
+
+### Kalau panelnya menolak (pengalaman nyata di Botkeep `php-site`)
+
+Start command dikelola panel, jadi menggantinya gagal dengan pesan persis:
 
 ```
-sh /home/container/start.sh
+PUT /workloads/{id}/settings {"startCommand":"sh /home/container/start.sh"}
+  -> 409 {"detail":"The startup command is managed for this runtime."}
+
+PUT /workloads/{id}/runtime {"runtime":"php","version":"8.5.10"}
+  -> 422 {"detail":"This managed service requires a dedicated upgrade procedure."}
 ```
 
-`start.sh` akan:
+Rangkaian sebabnya:
 
-1. mencari PHP **CLI** (bukan `frankenphp`; kalau tidak ada, set `PHPPROXY_PHP_BINARY=/path/ke/php`);
-2. memakai `$PORT` / `$SERVER_PORT` yang disuntik Botkeep sebagai port proxy HTTP;
-3. **mematikan SOCKS5** otomatis karena hanya satu port yang terekspos;
-4. tetap menyalakan dashboard di `8081` **lokal** (tidak terekspos, untuk diagnosa via console).
+1. PID 1 adalah `frankenphp run --config .../Caddyfile` — web server memegang port alokasi.
+2. Hanya ada **satu** port yang diekspos; Caddy sudah memakainya, proxy tidak bisa bind.
+3. Domain tidak punya setelan target-port, jadi tidak bisa diarahkan ke port internal lain.
+4. `console/command` menjawab `{"accepted":true}` tetapi **tidak mengeksekusi apa pun** (PID 1 bukan shell).
 
-Environment yang perlu diisi di panel:
+Kesimpulan: **di runtime terkelola, PHPProxy tidak bisa diekspos. Itu batasan produk, bukan bug kode.** Pindahkan ke VPS/Docker.
+
+### Kalau panel mengizinkan start command sendiri
+
+Pakai `main.php` (sudah disertakan). Banyak panel "runtime php" menjalankan command tetap `php main.php`; karena isi file itu milik kita, ini setara start command bebas.
+
+```bash
+php main.php
+```
+
+`main.php` mengambil port dari `PHPPROXY_PORT` → `SERVER_PORT` → `PORT` → `8080`, mematikan SOCKS5, lalu `exec` ke `phpproxy.php` supaya PID 1 adalah proxy (sinyal stop/restart benar).
+
+Environment minimum:
 
 | Variable | Nilai |
 |---|---|
-| `PHPPROXY_USER` | nama user (mis. `as`) |
-| `PHPPROXY_PASS` **atau** `PHPPROXY_PASSWORD` | acak 32+ karakter |
-| `PHPPROXY_REQUIRE_AUTH` | `1` |
-| `PHPPROXY_ALLOW` | opsional, mis. `*.github.com,api.telegram.org` |
-| `PHPPROXY_DENY_PORT` | `25,465,587` (cegah spam) |
+| `PHPPROXY_USER` | nama user |
+| `PHPPROXY_PASS` (atau `PHPPROXY_PASSWORD`) | acak 32+ karakter |
+| `PHPPROXY_STATUS_PORT` | `8081` bila ingin dashboard lokal |
 
-Setelah restart, cek dari dalam console:
+### Diagnosa tanpa console (`diag.php`)
+
+Bila panel tidak punya terminal dan `console/command` tidak bekerja, unggah `public/diag.php`, ambil token lewat CLI, lalu buka sekali:
 
 ```bash
-php phpproxy.php status
-curl -x http://127.0.0.1:$PORT -o /dev/null -w '%{http_code}\n' https://api.github.com/
+php public/diag.php --token     # cetak token
+# buka https://domain/diag.php?token=TOKEN
 ```
 
-> **Batas jujur:** proxy HTTP butuh koneksi TCP **polos**. Bila port Botkeep
-> hanya meneruskan HTTP/TLS lewat edge mereka, klien `curl -x` biasa mungkin
-> tetap gagal. Uji dengan `curl -x http://nodeXX.botkeep.cloud:PORT ...` dulu
-> sebelum menganggapnya jalan.
+File itu **menghapus dirinya sendiri** setelah diakses, jadi tidak meninggalkan pintu terbuka.
+
+### Relay HTTP (`fetch.php`) — kalau proxy sungguhan mustahil
+
+Di hosting yang mengunci port untuk web server (mis. `php-site`), satu-satunya
+yang bisa menembus keluar adalah **relay per-request**. Ini **bukan proxy**:
+tidak ada `CONNECT`, jadi `curl -x` dan SOCKS5 tetap tidak bisa. Yang bisa:
+memanggil URL HTTP(S) tertentu lewat `GET/POST/PUT/PATCH/DELETE`.
+
+Batasnya harus disepakati dulu: relay meneruskan request dari internet lewat **IP
+hosting**. Bila allowlist dibuka lebar, itu bisa dianggap penyalahgunaan. Jadi
+relay **mati secara default**: tanpa `RELAY_TOKEN` ia menjawab `503` dan tidak
+melakukan apa pun.
+
+Aktifkan di environment panel:
+
+| Variable | Wajib | Keterangan |
+|---|---|---|
+| `RELAY_TOKEN` | ya | rahasia acak 32+ karakter |
+| `RELAY_ALLOW` | ya | daftar host dipisah koma, mis. `api.github.com,*.contoh.com` |
+| `RELAY_MAX_BYTES` | tidak | batas respons, default `8388608` (8 MiB) |
+| `RELAY_TIMEOUT` | tidak | detik, default `30` |
+| `RELAY_ORIGIN` | tidak | origin yang boleh memanggil via browser; kosong = bebas |
+
+`*.contoh.com` cocok untuk subdomain apa pun tetapi **tidak** untuk `contoh.com`
+itu sendiri — tulis keduanya bila perlu.
+
+Pakai:
+
+```bash
+curl -H "X-Relay-Token: $RELAY_TOKEN" \
+     "https://DOMAIN/fetch.php?url=https://api.github.com/zen"
+
+curl -X POST -H "X-Relay-Token: $RELAY_TOKEN" --data-binary '{"a":1}' \
+     "https://DOMAIN/fetch.php?url=https://api.contoh.com/v1/thing"
+```
+
+Token juga diterima lewat `Authorization: Bearer <token>`.
+
+Yang dijamin file ini:
+
+- **wajib token** — tanpa `RELAY_TOKEN` → `503`; token salah → `403`;
+- **allowlist host** — di luar `RELAY_ALLOW` → `403`, relay tidak bisa jadi open relay;
+- **tanpa redirect** — `302` dikembalikan apa adanya, tidak diikuti (mencegah allowlist dilewati lewat `Location:`);
+- **batas ukuran** — respons atau body melebihi `RELAY_MAX_BYTES` → `413`;
+- **User-Agent selalu dikirim** — banyak API menolak request tanpa UA;
+- **tanpa ekstensi curl** — bila hosting tidak punya `curl`, otomatis pakai stream PHP;
+- **TLS diverifikasi** — `verify_peer` aktif di kedua jalur.
 
 ## Hosting yang memberi port acak (Botkeep, Railway, dsb.)
 
@@ -431,10 +504,23 @@ Lulus: 20  Gagal: 0  Dilewati: 1
 
 ---
 
-## Keamanan & batasan
+## Keamanan
+
+- **Open proxy ditolak.** `--listen` publik tanpa `--username`/`--password` akan
+  berhenti dengan pesan jelas. Untuk benar-benar mengizinkannya:
+  `PHPPROXY_ALLOW_OPEN_PROXY=1`.
+- **Auth otomatis wajib.** Bila kredensial diisi dan listener terbuka ke jaringan,
+  klien anonim ditolak (`407`) tanpa perlu `--require-auth`.
+  Nonaktifkan dengan `PHPPROXY_ALLOW_NO_AUTH=1`.
+- **Port berisiko diblokir default** (`25,465,587,23,445,139,135`): SMTP, Telnet,
+  NetBIOS, dan SMB tidak bisa dilewati proxy. Ini mencegah proxy dipakai spam
+  atau memindai jaringan lokal. Kosongkan dengan `--deny-port ''` bila perlu.
+- `PHPPROXY_USER` + `PHPPROXY_PASS` selalu disarankan; gunakan string acak 32+ karakter.
+
+## Keamanan & batasan (detail)
 
 - Proxy terbuka di `0.0.0.0` secara default. **Gunakan `--username`/`--password --require-auth`, firewall, atau `--listen 127.0.0.1` bila tidak ingin diakses dari jaringan.**
-- Blokir port berisiko agar tidak dipakai menyalahgunakan jaringan Anda: `--deny-port 25,465,587,23`.
+- Port berisiko sudah diblokir default (`25,465,587,23,445,139,135`); tambah sendiri bila perlu: `--deny-port 25,465,587,23,445,139,135,3389`.
 - Batasi tujuan dengan `--allow` bila proxy diekspos ke publik.
 - Daemon memerlukan `pcntl`+`posix`; tanpa itu jalankan `up` di bawah `systemd`/`supervisor`/`tmux`.
 - `stream_select()` praktis dibatasi ~1024 file descriptor; batas koneksi default 512.

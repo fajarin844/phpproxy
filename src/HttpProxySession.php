@@ -58,6 +58,15 @@ final class HttpProxySession extends Session
                 $server->metrics->httpRequests++;
                 $server->metrics->noteMethod($method);
 
+                // Health check hosting sering memanggil GET / atau /healthz
+                // tanpa absolute-form & tanpa Host. Balas 200 supaya workload
+                // tidak ditandai mati (httpReady: false).
+                if ($method !== 'CONNECT' && $this->isLocalHealthRequest($method, $target, $headers)) {
+                    $this->respondHealth($version);
+
+                    return;
+                }
+
                 if (!$this->checkProxyAuth($headers)) {
                     $server->metrics->authFailures++;
                     $this->denyHttp(407, 'Autentikasi proxy diperlukan.', [
@@ -83,6 +92,14 @@ final class HttpProxySession extends Session
                     return;
                 }
 
+                // Cegah proxy memanggil dirinya sendiri (loop): health check
+                // hosting sering memakai GET / dengan Host = alamat kita.
+                if ($this->isSelfDestination($dest)) {
+                    $this->respondHealth($version);
+
+                    return;
+                }
+
                 $this->exchange($dest, $method, $version, $headers);
             }
         } catch (ProtocolException $e) {
@@ -100,6 +117,78 @@ final class HttpProxySession extends Session
      * @param array<int,array{0:string,1:string}> $headers
      * @return array{scheme:string,host:string,port:int,path:string}|null
      */
+    /**
+     * Apakah ini permintaan health check lokal (bukan permintaan proxy)?
+     * Hanya untuk path kesehatan yang jelas, agar tetap bisa memproksikan
+     * path biasa bila klien memakai origin-form + Host.
+     *
+     * @param array<int,array{0:string,1:string}> $headers
+     */
+    private function isLocalHealthRequest(string $method, string $target, array $headers): bool
+    {
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+        // Request proxy sebenarnya memakai absolute-form.
+        if (preg_match('#^[a-z][a-z0-9+.-]*://#i', $target)) {
+            return false;
+        }
+        $path = strtok($target, '?') ?: '/';
+
+        return in_array($path, ['/healthz', '/health', '/ping', '/livez', '/readyz'], true);
+    }
+
+    /**
+     * Apakah tujuan request ini adalah listener kita sendiri?
+     * Mencegah rekursi tak terbatas pada GET / dengan Host = alamat proxy.
+     *
+     * @param array{scheme?:string,host?:string,port?:int,path?:string} $dest
+     */
+    private function isSelfDestination(array $dest): bool
+    {
+        $host = strtolower((string) ($dest['host'] ?? ''));
+        $port = (int) ($dest['port'] ?? 0);
+        if ($port <= 0) {
+            return false;
+        }
+
+        $config = $this->server->config;
+        $myPorts = array_values(array_filter([
+            $config->httpPort,
+            $config->socksPort,
+            $config->proxyPort,
+            $config->statusPort,
+        ]));
+        if (!in_array($port, $myPorts, true)) {
+            return false;
+        }
+
+        if ($host === 'localhost' || $host === '::1' || $host === '[::1]'
+            || $host === $config->listenHost || $host === '0.0.0.0'
+        ) {
+            return true;
+        }
+
+        // Alamat loopback (127.0.0.0/8).
+        return str_starts_with($host, '127.');
+    }
+
+    private function respondHealth(string $version): void
+    {
+        if (!is_resource($this->client)) {
+            return;
+        }
+        $body = '{"ok":true,"service":"phpproxy"}';
+        $this->writeAll($this->client, "HTTP/1.1 200 OK\r\n"
+            . "Content-Type: application/json\r\n"
+            . 'Content-Length: ' . strlen($body) . "\r\n"
+            . "Connection: close\r\n"
+            . "Cache-Control: no-store\r\n"
+            . "Server: PHPProxy\r\n\r\n"
+            . $body);
+        $this->closeAfter = true;
+    }
+
     private function resolveDestination(string $target, array $headers): ?array
     {
         $hostHeader = Http::headerValue($headers, 'host') ?? '';
