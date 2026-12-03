@@ -74,7 +74,7 @@ Lalu di perangkat itu isi proxy `IP_KOMPUTER:8080` dengan user/pass di atas. Jan
 | `--require-auth` | mati | Tolak klien tanpa login |
 | `--status-port <n>` | `8081` | Dashboard (`0` = mati) |
 | `--mitm` | mati | Intersepsi HTTPS (butuh `openssl`) |
-| `--allow` / `--deny-port` | semua / `25,465,587` | Batasi tujuan; port mail diblokir default |
+| `--allow` / `--deny-port` | semua / `25,465,587,23,445,139,135` | Batasi tujuan; port berisiko diblokir default |
 | `--listen 127.0.0.1` | `0.0.0.0` | Bind lokal saja (tidak terekspos) |
 
 Semua opsi juga bisa lewat environment (`PHPPROXY_PORT`, `PHPPROXY_USER`, …) atau `php phpproxy.php help`.
@@ -129,6 +129,7 @@ src/                ← sumber sebenarnya
 bin/proxy.php       ← entry point versi modular
 main.php            ← launcher untuk panel dengan start command tetap (php main.php)
 public/diag.php     ← diagnosa sekali pakai (menghapus diri sendiri)
+public/fetch.php    ← relay HTTP per-request (bukan proxy), mati tanpa RELAY_TOKEN
 tools/build-single.php  ← gabungkan src/ → phpproxy.php
 tests/run.sh        ← uji otomatis
 public/, start.sh   ← opsional, khusus Pterodactyl (tidak perlu untuk pemakaian biasa)
@@ -199,6 +200,53 @@ php public/diag.php --token     # cetak token
 ```
 
 File itu **menghapus dirinya sendiri** setelah diakses, jadi tidak meninggalkan pintu terbuka.
+
+### Relay HTTP (`fetch.php`) — kalau proxy sungguhan mustahil
+
+Di hosting yang mengunci port untuk web server (mis. `php-site`), satu-satunya
+yang bisa menembus keluar adalah **relay per-request**. Ini **bukan proxy**:
+tidak ada `CONNECT`, jadi `curl -x` dan SOCKS5 tetap tidak bisa. Yang bisa:
+memanggil URL HTTP(S) tertentu lewat `GET/POST/PUT/PATCH/DELETE`.
+
+Batasnya harus disepakati dulu: relay meneruskan request dari internet lewat **IP
+hosting**. Bila allowlist dibuka lebar, itu bisa dianggap penyalahgunaan. Jadi
+relay **mati secara default**: tanpa `RELAY_TOKEN` ia menjawab `503` dan tidak
+melakukan apa pun.
+
+Aktifkan di environment panel:
+
+| Variable | Wajib | Keterangan |
+|---|---|---|
+| `RELAY_TOKEN` | ya | rahasia acak 32+ karakter |
+| `RELAY_ALLOW` | ya | daftar host dipisah koma, mis. `api.github.com,*.contoh.com` |
+| `RELAY_MAX_BYTES` | tidak | batas respons, default `8388608` (8 MiB) |
+| `RELAY_TIMEOUT` | tidak | detik, default `30` |
+| `RELAY_ORIGIN` | tidak | origin yang boleh memanggil via browser; kosong = bebas |
+
+`*.contoh.com` cocok untuk subdomain apa pun tetapi **tidak** untuk `contoh.com`
+itu sendiri — tulis keduanya bila perlu.
+
+Pakai:
+
+```bash
+curl -H "X-Relay-Token: $RELAY_TOKEN" \
+     "https://DOMAIN/fetch.php?url=https://api.github.com/zen"
+
+curl -X POST -H "X-Relay-Token: $RELAY_TOKEN" --data-binary '{"a":1}' \
+     "https://DOMAIN/fetch.php?url=https://api.contoh.com/v1/thing"
+```
+
+Token juga diterima lewat `Authorization: Bearer <token>`.
+
+Yang dijamin file ini:
+
+- **wajib token** — tanpa `RELAY_TOKEN` → `503`; token salah → `403`;
+- **allowlist host** — di luar `RELAY_ALLOW` → `403`, relay tidak bisa jadi open relay;
+- **tanpa redirect** — `302` dikembalikan apa adanya, tidak diikuti (mencegah allowlist dilewati lewat `Location:`);
+- **batas ukuran** — respons atau body melebihi `RELAY_MAX_BYTES` → `413`;
+- **User-Agent selalu dikirim** — banyak API menolak request tanpa UA;
+- **tanpa ekstensi curl** — bila hosting tidak punya `curl`, otomatis pakai stream PHP;
+- **TLS diverifikasi** — `verify_peer` aktif di kedua jalur.
 
 ## Hosting yang memberi port acak (Botkeep, Railway, dsb.)
 
@@ -464,14 +512,15 @@ Lulus: 20  Gagal: 0  Dilewati: 1
 - **Auth otomatis wajib.** Bila kredensial diisi dan listener terbuka ke jaringan,
   klien anonim ditolak (`407`) tanpa perlu `--require-auth`.
   Nonaktifkan dengan `PHPPROXY_ALLOW_NO_AUTH=1`.
-- **Port mail diblokir default** (`25,465,587`) agar proxy tidak dipakai spam.
-  Kosongkan dengan `--deny-port ''` bila perlu.
+- **Port berisiko diblokir default** (`25,465,587,23,445,139,135`): SMTP, Telnet,
+  NetBIOS, dan SMB tidak bisa dilewati proxy. Ini mencegah proxy dipakai spam
+  atau memindai jaringan lokal. Kosongkan dengan `--deny-port ''` bila perlu.
 - `PHPPROXY_USER` + `PHPPROXY_PASS` selalu disarankan; gunakan string acak 32+ karakter.
 
 ## Keamanan & batasan (detail)
 
 - Proxy terbuka di `0.0.0.0` secara default. **Gunakan `--username`/`--password --require-auth`, firewall, atau `--listen 127.0.0.1` bila tidak ingin diakses dari jaringan.**
-- Port mail sudah diblokir default; tambahkan port berisiko lain bila perlu: `--deny-port 25,465,587,23`.
+- Port berisiko sudah diblokir default (`25,465,587,23,445,139,135`); tambah sendiri bila perlu: `--deny-port 25,465,587,23,445,139,135,3389`.
 - Batasi tujuan dengan `--allow` bila proxy diekspos ke publik.
 - Daemon memerlukan `pcntl`+`posix`; tanpa itu jalankan `up` di bawah `systemd`/`supervisor`/`tmux`.
 - `stream_select()` praktis dibatasi ~1024 file descriptor; batas koneksi default 512.

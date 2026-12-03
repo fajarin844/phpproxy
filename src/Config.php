@@ -79,7 +79,7 @@ final class Config
      * mail agar proxy tidak bisa dipakai mengirim spam (syarat ToS hosting).
      * Set --deny-port '' untuk mengosongkan bila memang perlu.
      */
-    public string $denyPort = '25,465,587';
+    public string $denyPort = '25,465,587,23,445,139,135';
 
     /** Jalankan di background (daemon). */
     public bool $daemon = false;

@@ -1234,7 +1234,7 @@ final class Config
      * mail agar proxy tidak bisa dipakai mengirim spam (syarat ToS hosting).
      * Set --deny-port '' untuk mengosongkan bila memang perlu.
      */
-    public string $denyPort = '25,465,587';
+    public string $denyPort = '25,465,587,23,445,139,135';
 
     /** Jalankan di background (daemon). */
     public bool $daemon = false;
@@ -4914,7 +4914,7 @@ final class Cli
         $this->out('  --require-auth        Tolak klien tanpa kredensial');
         $this->out('  --mitm                Aktifkan HTTPS interception (butuh CA)');
         $this->out('  --allow <daftar>      Whitelist host, mis. "*.google.com,github.com"');
-        $this->out('  --deny-port <daftar>  Port yang diblokir, mis. "25,465,587"');
+        $this->out('  --deny-port <daftar>  Port diblokir (default: 25,465,587,23,445,139,135)');
         $this->out('  --upstream <url>      Rantai ke proxy lain: http://user:pass@host:port');
         $this->out('  --data-dir <dir>      Direktori data (default ~/.phpproxy)');
         $this->out('  --log-level <level>   debug|info|warn|error|off (default info)');

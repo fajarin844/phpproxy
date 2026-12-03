@@ -249,9 +249,11 @@ fi
 SELF_CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -H "Host: 127.0.0.1:$HTTP_PORT" "http://127.0.0.1:$HTTP_PORT/")
 if [ "$SELF_CODE" = "200" ]; then ok "GET / dengan Host sendiri -> 200 (tanpa loop)"; else bad "self-host $SELF_CODE"; fi
 
-# Port mail harus diblokir secara default.
-SMTP_CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:$HTTP_PORT" "http://127.0.0.1:25/")
-if [ "$SMTP_CODE" = "403" ]; then ok "deny-port default: SMTP 25 -> 403"; else bad "deny-port 25 ($SMTP_CODE)"; fi
+# Port berisiko harus diblokir secara default (brief §12).
+for BAD_PORT in 25 445 139; do
+    BAD_CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:$HTTP_PORT" "http://127.0.0.1:$BAD_PORT/")
+    if [ "$BAD_CODE" = "403" ]; then ok "deny-port default: port $BAD_PORT -> 403"; else bad "deny-port $BAD_PORT ($BAD_CODE)"; fi
+done
 
 # Open proxy harus ditolak sebelum listen (diuji TANPA PHPPROXY_TEST_MODE).
 OPEN_OUT=$(env -u PHPPROXY_TEST_MODE "$PHP_BIN" "$ROOT/bin/proxy.php" up --no-banner \
@@ -293,6 +295,66 @@ if curl -s -m 8 "http://127.0.0.1:$WEB_PORT/diag" | grep -q '"checks"'; then ok 
 kill "$WEB_PID" 2>/dev/null; WEB_PID=""
 
 # ---------------------------------------------------------------------------
+section "6b. Relay HTTP (public/fetch.php — jalur php-site)"
+# ---------------------------------------------------------------------------
+# Upstream lokal: membuktikan relay meneruskan, tanpa bergantung internet.
+RELAY_UP_PORT=$((HTTP_PORT + 9))
+RELAY_UP_FILE="$DATA_DIR-relay-up.php"
+cat > "$RELAY_UP_FILE" <<'PHPEOF'
+<?php
+$p = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if ($p === '/json') {
+    header('Content-Type: application/json');
+    echo json_encode(['ok' => true, 'method' => $_SERVER['REQUEST_METHOD']]);
+    exit;
+}
+if ($p === '/big') { header('Content-Type: text/plain'); echo str_repeat('x', 200000); exit; }
+if ($p === '/redir') { header('Location: /json', true, 302); exit; }
+http_response_code(404); echo 'nope';
+PHPEOF
+"$PHP_BIN" -S "127.0.0.1:$RELAY_UP_PORT" "$RELAY_UP_FILE" >/dev/null 2>&1 &
+RELAY_UP_PID=$!
+wait_port 127.0.0.1 "$RELAY_UP_PORT"
+
+RELAY_PORT=$((HTTP_PORT + 10))
+RELAY_TOKEN_VAL="uji$(date +%s)rahasia"
+RELAY_UP="http://127.0.0.1:$RELAY_UP_PORT/json"
+
+RELAY_TOKEN="$RELAY_TOKEN_VAL" RELAY_ALLOW=127.0.0.1 RELAY_MAX_BYTES=100000 \
+    "$PHP_BIN" -S "127.0.0.1:$RELAY_PORT" -t "$ROOT/public" >/dev/null 2>&1 &
+RELAY_PID=$!
+wait_port 127.0.0.1 "$RELAY_PORT"
+
+CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$RELAY_PORT/fetch.php?url=$RELAY_UP")
+if [ "$CODE" = "403" ]; then ok "relay: tanpa token -> 403"; else bad "relay tanpa token ($CODE)"; fi
+
+CODE=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "X-Relay-Token: $RELAY_TOKEN_VAL" "http://127.0.0.1:$RELAY_PORT/fetch.php?url=$RELAY_UP")
+if [ "$CODE" = "200" ]; then ok "relay: token benar -> 200"; else bad "relay token benar ($CODE)"; fi
+
+BODY=$(curl -s -m 10 -X POST -H "X-Relay-Token: $RELAY_TOKEN_VAL" --data-binary '{"a":1}' "http://127.0.0.1:$RELAY_PORT/fetch.php?url=$RELAY_UP")
+if printf '%s' "$BODY" | grep -q '"method":"POST"'; then ok "relay: method & body diteruskan"; else bad "relay POST"; fi
+
+CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -H "X-Relay-Token: $RELAY_TOKEN_VAL" "http://127.0.0.1:$RELAY_PORT/fetch.php?url=https://api.github.com/")
+if [ "$CODE" = "403" ]; then ok "relay: host di luar allowlist -> 403"; else bad "relay allowlist ($CODE)"; fi
+
+CODE=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "X-Relay-Token: $RELAY_TOKEN_VAL" "http://127.0.0.1:$RELAY_PORT/fetch.php?url=http://127.0.0.1:$RELAY_UP_PORT/redir")
+if [ "$CODE" = "302" ]; then ok "relay: redirect tidak diikuti (302)"; else bad "relay redirect ($CODE)"; fi
+
+CODE=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "X-Relay-Token: $RELAY_TOKEN_VAL" "http://127.0.0.1:$RELAY_PORT/fetch.php?url=http://127.0.0.1:$RELAY_UP_PORT/big")
+if [ "$CODE" = "413" ]; then ok "relay: respons kebesaran -> 413"; else bad "relay max bytes ($CODE)"; fi
+
+# Tanpa RELAY_TOKEN relay harus mati total (503), bukan jadi pintu terbuka.
+RELAY_OFF_PORT=$((HTTP_PORT + 11))
+"$PHP_BIN" -S "127.0.0.1:$RELAY_OFF_PORT" -t "$ROOT/public" >/dev/null 2>&1 &
+RELAY_OFF_PID=$!
+wait_port 127.0.0.1 "$RELAY_OFF_PORT"
+CODE=$(curl -s -m 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$RELAY_OFF_PORT/fetch.php?url=$RELAY_UP")
+if [ "$CODE" = "503" ]; then ok "relay: tanpa RELAY_TOKEN -> 503 (mati)"; else bad "relay tanpa token env ($CODE)"; fi
+kill "$RELAY_OFF_PID" 2>/dev/null
+
+kill "$RELAY_PID" 2>/dev/null
+kill "$RELAY_UP_PID" 2>/dev/null
+rm -f "$RELAY_UP_FILE"
 kill "$PROXY_PID" 2>/dev/null; PROXY_PID=""
 kill "$FIXTURE_PID" 2>/dev/null; FIXTURE_PID=""
 sleep 0.4

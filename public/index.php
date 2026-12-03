@@ -400,6 +400,7 @@ switch ($path) {
             . '<div class="kv"><span>Health</span><a href="health">/health</a></div>'
             . '<div class="kv"><span>Metrik</span><a href="metrics">/metrics</a></div>'
             . '<div class="kv"><span>Diagnostik</span><a href="diag">/diag</a></div>'
+            . '<div class="kv"><span>Relay HTTP</span><code>/fetch.php?url=…</code> <span class="muted">(butuh RELAY_TOKEN)</span></div>'
             . '<div class="kv"><span>Sertifikat CA</span><a href="ca.pem">/ca.pem</a></div>'
             . '</section></main><footer>PHPProxy · proxy HTTP + SOCKS5 dalam PHP murni</footer>'
             . '</body></html>';
